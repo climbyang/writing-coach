@@ -1,5 +1,5 @@
 # Topic bank. Each topic: id (stable, never reused), genre, title, prompt.
-# The prompt follows the NAPLAN style: a stimulus plus a few guiding questions.
+# The prompt follows the NAPLAN style: a stimulus plus a few guiding points.
 topics:
   - id: n-001
     genre: narrative
@@ -39,3 +39,268 @@ topics:
     prompt: |
       Write an information report about bridges.
       Explain what bridges are for, some different types, and how they are built to stay strong.
+  - id: n-003
+    genre: narrative
+    title: The Mysterious Key
+    prompt: |
+      While cleaning the school shed, you find a small key with a tag that says 'Open Me'. Think about: who finds it, where it leads, the problem they face, and how they solve it.
+  - id: n-004
+    genre: narrative
+    title: The New Student
+    prompt: |
+      A new student arrives at school with a strange hobby: collecting unusual rocks. Think about: the main character, how they meet, a problem that arises, and how they become friends.
+  - id: n-005
+    genre: narrative
+    title: The Whispering Tree
+    prompt: |
+      In the playground, an old tree seems to whisper when the wind blows. Think about: a character who hears it, what the whispers say, a problem they need help with, and how the tree helps.
+  - id: n-006
+    genre: narrative
+    title: The Lost Robot
+    prompt: |
+      You find a small robot in the park with a note: 'Please return to ...'. Think about: who finds it, where they take it, a problem along the way, and how they reunite it with its owner.
+  - id: n-007
+    genre: narrative
+    title: The Time Capsule
+    prompt: |
+      Your class digs up a time capsule from 50 years ago. Inside is a letter asking for help. Think about: what the letter says, who tries to help, a problem they encounter, and how they solve it.
+  - id: n-008
+    genre: narrative
+    title: The Secret Garden
+    prompt: |
+      Behind the library, you discover a hidden garden with flowers that change colour. Think about: who discovers it, what they do there, a problem that threatens the garden, and how they save it.
+  - id: n-009
+    genre: narrative
+    title: The Magic Paintbrush
+    prompt: |
+      You find a paintbrush that makes whatever you paint come to life. Think about: who finds it, what they paint, a problem that gets out of hand, and how they fix it.
+  - id: n-010
+    genre: narrative
+    title: The Runaway Shopping Trolley
+    prompt: |
+      A shopping trolley with a mind of its own rolls past you, and you decide to follow it. Think about: where it leads, who else is involved, a problem you encounter, and how it ends.
+  - id: n-011
+    genre: narrative
+    title: The Bird with a Message
+    prompt: |
+      A colourful bird lands on your windowsill with a tiny scroll tied to its leg. Think about: what the message says, who it is for, a problem you face delivering it, and how you succeed.
+  - id: n-012
+    genre: narrative
+    title: The Treehouse Challenge
+    prompt: |
+      Your friends build a treehouse, but a storm damages it. Think about: who is involved, how they feel, the problem of rebuilding, and how they work together.
+  - id: n-013
+    genre: narrative
+    title: The Mysterious Footprints
+    prompt: |
+      You wake up to find a trail of muddy footprints leading from your backyard to the park. Think about: who made them, where they lead, a problem you face following them, and what you discover.
+  - id: n-014
+    genre: narrative
+    title: The Talking Lunchbox
+    prompt: |
+      Your lunchbox starts talking to you during recess. Think about: what it says, how you react, a problem it helps you solve, and how you keep it a secret.
+  - id: n-015
+    genre: narrative
+    title: The Missing Trophy
+    prompt: |
+      The school's sports trophy goes missing just before the big assembly. Think about: who tries to find it, where they look, a problem they encounter, and how they solve the mystery.
+  - id: n-016
+    genre: narrative
+    title: The Magical Umbrella
+    prompt: |
+      You find an umbrella that can make it rain or shine. Think about: who finds it, how they use it, a problem caused by the weather, and how they fix it.
+  - id: n-017
+    genre: narrative
+    title: The Underground Tunnel
+    prompt: |
+      You discover a tunnel under the school sandpit. Think about: where it leads, who goes with you, a problem you face, and how you get back.
+  - id: n-018
+    genre: narrative
+    title: The Mysterious New Teacher
+    prompt: |
+      A new teacher arrives with a suitcase full of unusual objects. Think about: what the objects are, how the students react, a problem that arises, and how the teacher helps.
+  - id: n-019
+    genre: narrative
+    title: The Giant Pumpkin
+    prompt: |
+      You plant a seed and it grows into a giant pumpkin overnight. Think about: what you do with it, who helps you, a problem it creates, and how you solve it.
+  - id: n-020
+    genre: narrative
+    title: The Lost Diary
+    prompt: |
+      You find a diary in the library with no name inside. Think about: who it belongs to, how you find out, a problem you face, and how you return it.
+  - id: p-003
+    genre: persuasive
+    title: School Uniforms Should Be Optional
+    prompt: |
+      Some people think students should be able to choose whether to wear school uniforms. Do you agree or disagree? Write to your principal to persuade them, giving reasons and examples.
+  - id: p-004
+    genre: persuasive
+    title: Longer Recess for Better Learning
+    prompt: |
+      Imagine your school is deciding whether to make recess longer. Do you agree or disagree with a longer recess? Write to your principal to persuade them, using reasons and examples.
+  - id: p-005
+    genre: persuasive
+    title: Every Classroom Should Have a Class Pet
+    prompt: |
+      A class pet can be a big responsibility. Do you think every classroom should have one? Write to your principal to persuade them, giving reasons and examples.
+  - id: p-006
+    genre: persuasive
+    title: Students Should Choose Their Own Seats
+    prompt: |
+      Some teachers assign seats, while others let students choose. Do you agree that students should choose their own seats? Write to your teacher to persuade them, with reasons and examples.
+  - id: p-007
+    genre: persuasive
+    title: School Should Start Later
+    prompt: |
+      Some people say school should start later in the morning. Do you agree or disagree? Write to your principal to persuade them, giving reasons and examples.
+  - id: p-008
+    genre: persuasive
+    title: Less Screen Time at Home
+    prompt: |
+      Many kids spend a lot of time on screens at home. Should there be a limit on screen time? Write to parents to persuade them, using reasons and examples.
+  - id: p-009
+    genre: persuasive
+    title: Learning to Cook at School
+    prompt: |
+      Cooking is a useful life skill. Should all students learn to cook at school? Write to your principal to persuade them, giving reasons and examples.
+  - id: p-010
+    genre: persuasive
+    title: More Sports Equipment at Lunchtime
+    prompt: |
+      Some students have nothing to play with at lunchtime. Should your school buy more sports equipment? Write to the P&C to persuade them, with reasons and examples.
+  - id: p-011
+    genre: persuasive
+    title: Bigger Consequences for Littering
+    prompt: |
+      Littering makes school grounds messy and harms wildlife. Should there be bigger consequences for littering at school? Write to your principal to persuade them, giving reasons and examples.
+  - id: p-012
+    genre: persuasive
+    title: Every School Should Have a Buddy Bench
+    prompt: |
+      A buddy bench helps students find friends at playtime. Should every school have one? Write to your principal to persuade them, using reasons and examples.
+  - id: p-013
+    genre: persuasive
+    title: Public Libraries Should Open Later
+    prompt: |
+      Some people want public libraries to stay open later. Do you agree or disagree? Write to your local council to persuade them, giving reasons and examples.
+  - id: p-014
+    genre: persuasive
+    title: More Shade at Community Playgrounds
+    prompt: |
+      Playgrounds can get very hot in the sun. Should your local playground have more shade? Write to your local council to persuade them, with reasons and examples.
+  - id: p-015
+    genre: persuasive
+    title: Walk or Ride to School More Often
+    prompt: |
+      Walking or riding to school can be good for people and the planet. Should more families walk or ride to school? Write to your school community to persuade them, giving reasons and examples.
+  - id: p-016
+    genre: persuasive
+    title: Ban Single-Use Plastics at School Events
+    prompt: |
+      School events often use a lot of single-use plastics. Should your school ban them at events? Write to your principal to persuade them, using reasons and examples.
+  - id: p-017
+    genre: persuasive
+    title: Students Should Help Design the Playground
+    prompt: |
+      Students use the playground every day. Should they help design it? Write to your principal to persuade them, giving reasons and examples.
+  - id: p-018
+    genre: persuasive
+    title: Learn a Musical Instrument at School
+    prompt: |
+      Learning an instrument can help with listening and teamwork. Should all students learn one at school? Write to your principal to persuade them, with reasons and examples.
+  - id: p-019
+    genre: persuasive
+    title: Reading for Pleasure Every Day
+    prompt: |
+      Some classes have reading time for fun. Should every school day include reading for pleasure? Write to your teacher to persuade them, giving reasons and examples.
+  - id: p-021
+    genre: persuasive
+    title: Scooters Allowed at School
+    prompt: |
+      Some students would like to ride scooters to school. Should scooters be allowed? Write to your principal to persuade them, giving reasons and examples.
+  - id: p-022
+    genre: persuasive
+    title: A Community Garden in Every Suburb
+    prompt: |
+      Community gardens can bring people together and grow food. Should every suburb have one? Write to your local council to persuade them, with reasons and examples.
+  - id: p-023
+    genre: persuasive
+    title: Weekly Class Meetings
+    prompt: |
+      Class meetings can help students share ideas and solve problems. Should your class have a weekly meeting? Write to your teacher to persuade them, giving reasons and examples.
+  - id: p-024
+    genre: persuasive
+    title: Students Should Have a Say in School Rules
+    prompt: |
+      School rules affect everyone. Should students have a say in making them? Write to your principal to persuade them, using reasons and examples.
+  - id: p-025
+    genre: persuasive
+    title: Technology in Every Lesson
+    prompt: |
+      Some people think technology should be used in every lesson. Do you agree or disagree? Write to your teacher to persuade them, giving reasons and examples.
+  - id: i-003
+    genre: information
+    title: How Volcanoes Work
+    prompt: |
+      Explain how a volcano works. Include what magma is, what happens during an eruption, and how cooled lava can change the land around it.
+  - id: i-004
+    genre: information
+    title: Life in a Rock Pool
+    prompt: |
+      Explain what a rock pool is and how animals live there. Describe two creatures you might find and how they survive when the tide goes out.
+  - id: i-005
+    genre: information
+    title: How a Bicycle Works
+    prompt: |
+      Explain how a bicycle moves and stops. Include the job of the pedals and chain, how the brakes work, and why balance matters.
+  - id: i-006
+    genre: information
+    title: The Giant Panda
+    prompt: |
+      Write about the giant panda. Explain what it eats, where it lives, and one feature that helps it survive in its habitat.
+  - id: i-007
+    genre: information
+    title: How Bread Is Made
+    prompt: |
+      Explain how bread is made. Include the main ingredients, what yeast does to the dough, and what happens during baking.
+  - id: i-008
+    genre: information
+    title: Playing Cricket
+    prompt: |
+      Explain the basics of cricket to someone new to the game. Describe the jobs of the batter, the bowler and the fielders.
+  - id: i-009
+    genre: information
+    title: The Great Barrier Reef
+    prompt: |
+      Explain what the Great Barrier Reef is and why it is special. Include where it is, two kinds of animals that live there, and one way people can help look after it.
+  - id: i-010
+    genre: information
+    title: How Rainbows Form
+    prompt: |
+      Explain how a rainbow appears in the sky. Include the role of sunlight and raindrops, and the order of colours people usually see.
+  - id: i-011
+    genre: information
+    title: Kangaroos
+    prompt: |
+      Write about kangaroos. Explain how they move, what they eat, and how a joey is cared for.
+  - id: i-012
+    genre: information
+    title: How a School Library Works
+    prompt: |
+      Explain how a school library is organised. Include how books are sorted on the shelves, how students borrow them, and how everyone can help keep the library tidy.
+  - id: i-013
+    genre: information
+    title: Life in Antarctica
+    prompt: |
+      Explain what it is like in Antarctica. Include the weather, one animal that lives there, and how people at research stations stay safe and busy.
+  - id: i-014
+    genre: information
+    title: How Solar Panels Work
+    prompt: |
+      Explain how solar panels turn sunlight into electricity. Include where panels are often placed, what happens on cloudy days, and one reason people use them.
+  - id: i-015
+    genre: information
+    title: How a Refrigerator Keeps Food Cold
+    prompt: |
+      Explain how a fridge keeps food cold. Include how it removes heat from inside, why the door seal matters, and how cold air is kept in when the door opens.

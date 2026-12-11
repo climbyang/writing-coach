@@ -14,7 +14,7 @@ from pathlib import Path
 from wcoach.rubric import CRITERIA, RUBRIC_VERSION, Genre, Total, total
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
-ASSESSOR_PROMPT_VERSION = "assessor-1"
+ASSESSOR_PROMPT_VERSION = "assessor-2"
 MAX_PRIORITIES = 3
 KINDS = ("mechanical", "thinking")
 
@@ -224,7 +224,7 @@ def validate(raw: dict, genre: Genre, essay: str) -> Assessment:
         raise AssessInvalid("no usable priority")
 
     facts = [n for n in (_note(f, essay, "note", invalid, "fact")
-                         for f in (raw.get("fact_flags") or [])[:5]) if n]
+                         for f in (raw.get("fact_flags") or [])[:2]) if n]
 
     levels = {r.id: r.level for r in results}
     return Assessment(

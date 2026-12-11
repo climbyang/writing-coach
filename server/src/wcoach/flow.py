@@ -145,9 +145,13 @@ class Flow:
         raise last
 
     async def _open_all(self, essay_id: int) -> None:
-        for ex in self.store.all("SELECT id FROM exercises WHERE essay_id = ? ORDER BY seq",
-                                 (essay_id,)):
-            await self.open_exercise(ex["id"])
+        ids = [r["id"] for r in self.store.all(
+            "SELECT id FROM exercises WHERE essay_id = ? ORDER BY seq", (essay_id,))]
+        results = await asyncio.gather(*(self.open_exercise(i) for i in ids),
+                                       return_exceptions=True)
+        for r in results:  # surface the first failure; successful openings are kept
+            if isinstance(r, BaseException):
+                raise r
 
     async def open_exercise(self, ex_id: int) -> dict:
         ex = self._exercise(ex_id)

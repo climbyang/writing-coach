@@ -11,11 +11,12 @@ Rules:
   - skill: a short snake_case id (for example spelling_homophones, subject_verb_agreement, sentence_boundaries, topic_sentence, supporting_detail, explaining_why, persuasive_evidence, varied_openings, strong_verbs, paragraphing).
   - kind: "mechanical" for rule-based errors (capitals, punctuation, spelling, plurals, agreement, tense, homophones like than/then); "thinking" for ideas, structure, detail, reasoning and word choice.
   - quote: the verbatim sentence or phrase from the essay where the problem shows.
-  - why: one or two sentences, in simple English for a 10-year-old, saying what the problem is.
+  - why: one or two sentences, in simple English for a 10-year-old, saying what the problem is. For "thinking" priorities, do not suggest the replacement word, sentence or idea: the student will work it out in the exercise.
   - goal: one short sentence naming what the student will practise.
-- fact_flags: statements in the essay that are probably untrue or doubtful, each with a verbatim quote and a gentle note such as "Let's double-check this fact." Do not flag opinions in persuasive writing or events in stories. Use an empty list when there are none.
+- fact_flags: at most 2 statements that are clearly wrong or misleading as facts (not merely simplified, as is normal for a 10-year-old), each with a verbatim quote and a gentle note such as "Let's double-check this fact." Do not give the correct fact; invite the student to check. Do not flag opinions in persuasive writing or events in stories. Use an empty list when there are none.
 - summary: one or two encouraging sentences to the student, in Australian English, honest about the main next step.
 - parent_summary: 2 to 4 sentences in Simplified Chinese for the parent: overall level, the clearest strength, the main weaknesses, and any repeated error patterns.
+- Repeated error patterns (the same spelling or grammar mistake several times) are usually the best "mechanical" priority; at most one or two priorities should be mechanical.
 - Address the student as "you". Be warm and truthful. No grades, bands or comparisons with other children.
 
 Return only a JSON object of this shape:

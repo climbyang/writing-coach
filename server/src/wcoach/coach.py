@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
-COACH_PROMPT_VERSION = "coach-1"
+COACH_PROMPT_VERSION = "coach-2"
 MAX_HINT = 3
 SKIP_AFTER = 4          # failed attempts before skipping is offered
 MAX_ATTEMPT_CHARS = 1500
