@@ -19,6 +19,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from wcoach.auth import Auth
+from wcoach.flow import Flow
 from wcoach.writing import Conflict, NotFound, WritingError, WritingService
 
 log = logging.getLogger(__name__)
@@ -64,10 +65,11 @@ def field(body: dict, key: str, kind: type) -> Any:
 Handler = Callable[[Request], Awaitable[Any]]
 
 
-def build_app(auth: Auth, writing: WritingService, *, web_dir: Path | None,
-              clock: Callable[[], datetime],
-              on_submitted: Callable[[int], None] = lambda _id: None,
-              extra_routes: list[Route] | None = None) -> Starlette:
+def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
+              web_dir: Path | None, clock: Callable[[], datetime],
+              on_submitted: Callable[[int], None] | None = None) -> Starlette:
+    if on_submitted is None:
+        on_submitted = flow.schedule_assessment if flow else (lambda _id: None)
 
     def guard(handler: Handler) -> Callable[[Request], Awaitable[Response]]:
         async def endpoint(request: Request) -> Response:
@@ -89,8 +91,8 @@ def build_app(auth: Auth, writing: WritingService, *, web_dir: Path | None,
             except NotFound:
                 return error(404, "not_found")
             except WritingError as exc:
-                return error(409 if exc.code in ("closed", "not_allowed") else 422,
-                             exc.code, message=str(exc))
+                status = {"closed": 409, "not_allowed": 409, "teacher_busy": 503}
+                return error(status.get(exc.code, 422), exc.code, message=str(exc))
             if isinstance(result, Response):
                 return result
             return JSONResponse(result)
@@ -119,7 +121,61 @@ def build_app(auth: Auth, writing: WritingService, *, web_dir: Path | None,
         return public_essay(writing.start(field(body, "topic_id", str)))
 
     async def get_essay(request: Request) -> Any:
-        return public_essay(writing.essay(essay_id(request)))
+        eid = essay_id(request)
+        if flow is None:
+            return {"essay": public_essay(writing.essay(eid))}
+        view = flow.child_view(eid)
+        view["essay"] = public_essay(view["essay"])
+        return view
+
+    def ex_id(request: Request) -> int:
+        try:
+            return int(request.path_params["ex_id"])
+        except (KeyError, ValueError) as exc:
+            raise BadRequest("bad exercise id") from exc
+
+    def need_flow() -> Flow:
+        if flow is None:
+            raise BadRequest("coaching unavailable")
+        return flow
+
+    async def attempt(request: Request) -> Any:
+        body = await json_body(request)
+        return await need_flow().attempt(ex_id(request), field(body, "text", str),
+                                         field(body, "n", int))
+
+    async def hint(request: Request) -> Any:
+        return need_flow().hint(ex_id(request))
+
+    async def skip(request: Request) -> Any:
+        return need_flow().skip(ex_id(request))
+
+    async def open_ex(request: Request) -> Any:
+        f = need_flow()
+        try:
+            await f.open_exercise(ex_id(request))
+        except Exception as exc:  # model trouble: let the tablet show "teacher busy"
+            log.warning("exercise open failed: %s", type(exc).__name__)
+            return error(503, "teacher_busy")
+        return f.exercise_view(ex_id(request))
+
+    async def save_revision(request: Request) -> Any:
+        body = await json_body(request)
+        rev = need_flow().save_revision(essay_id(request), field(body, "text", str),
+                                        field(body, "rev", int))
+        return {"rev": rev}
+
+    async def submit_revision(request: Request) -> Any:
+        eid = essay_id(request)
+        if need_flow().submit_revision(eid):
+            on_submitted(eid)
+        return JSONResponse({"status": writing.essay(eid)["status"]}, status_code=202)
+
+    async def retry(request: Request) -> Any:
+        eid = essay_id(request)
+        if need_flow().retry(eid):
+            on_submitted(eid)
+        return JSONResponse({"status": writing.essay(eid)["status"]}, status_code=202)
 
     async def save_draft(request: Request) -> Any:
         body = await json_body(request)
@@ -149,9 +205,15 @@ def build_app(auth: Auth, writing: WritingService, *, web_dir: Path | None,
         Route("/api/essays/{essay_id:int}/draft", guard(save_draft), methods=["PUT"]),
         Route("/api/essays/{essay_id:int}/minutes", guard(minutes), methods=["POST"]),
         Route("/api/essays/{essay_id:int}/submit", guard(submit), methods=["POST"]),
+        Route("/api/essays/{essay_id:int}/revision", guard(save_revision), methods=["PUT"]),
+        Route("/api/essays/{essay_id:int}/revision/submit", guard(submit_revision),
+              methods=["POST"]),
+        Route("/api/essays/{essay_id:int}/retry-assess", guard(retry), methods=["POST"]),
+        Route("/api/exercises/{ex_id:int}/open", guard(open_ex), methods=["POST"]),
+        Route("/api/exercises/{ex_id:int}/attempt", guard(attempt), methods=["POST"]),
+        Route("/api/exercises/{ex_id:int}/hint", guard(hint), methods=["POST"]),
+        Route("/api/exercises/{ex_id:int}/skip", guard(skip), methods=["POST"]),
     ]
-    for r in extra_routes or []:
-        routes.append(Route(r.path, guard(r.endpoint), methods=list(r.methods or ["GET"])))
     if web_dir is not None and web_dir.is_dir():
         routes.append(Mount("/", StaticFiles(directory=web_dir, html=True)))
     return Starlette(routes=routes)

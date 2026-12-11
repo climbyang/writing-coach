@@ -9,7 +9,7 @@ from wcoach.http import build_app
 def setup(store, writing, clock):
     submitted: list[int] = []
     auth = Auth(store, frozenset({"testclient"}))
-    app = build_app(auth, writing, web_dir=None, clock=clock, on_submitted=submitted.append)
+    app = build_app(auth, writing, None, web_dir=None, clock=clock, on_submitted=submitted.append)
     client = TestClient(app)
     code = auth.new_pair_code(clock())
     page = client.get(f"/pair?code={code}")
@@ -21,10 +21,10 @@ def setup(store, writing, clock):
 
 def test_unknown_ip_or_bad_token_403(store, writing, clock):
     auth = Auth(store, frozenset({"10.0.0.9"}))
-    client = TestClient(build_app(auth, writing, web_dir=None, clock=clock))
+    client = TestClient(build_app(auth, writing, None, web_dir=None, clock=clock))
     assert client.get("/api/today").status_code == 403
     auth2 = Auth(store, frozenset({"testclient"}))
-    client2 = TestClient(build_app(auth2, writing, web_dir=None, clock=clock))
+    client2 = TestClient(build_app(auth2, writing, None, web_dir=None, clock=clock))
     assert client2.get("/api/today", headers={"Authorization": "Bearer nope"}).status_code == 403
 
 

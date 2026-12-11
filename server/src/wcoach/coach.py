@@ -1,0 +1,120 @@
+"""Coaching exercise rules (pure) and coach-model request/reply handling.
+
+Two kinds of exercise, following how the child was tutored before:
+- mechanical (capitals, punctuation, spelling, agreement, homophones): the fix is shown
+  first with the reason, then the child applies the rule themselves;
+- thinking (ideas, detail, reasons, structure, word choice): only a sentence starter and a
+  question at first; each "more help" reveals one deeper hint, the last being a similar
+  example — never the answer to this sentence.
+
+The server, not the model, decides status and hint level. Seeing the example never marks
+an exercise done; only a "correct" verdict on the child's own attempt does.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+PROMPT_DIR = Path(__file__).parent / "prompts"
+COACH_PROMPT_VERSION = "coach-1"
+MAX_HINT = 3
+SKIP_AFTER = 4          # failed attempts before skipping is offered
+MAX_ATTEMPT_CHARS = 1500
+VERDICTS = ("correct", "partly_correct", "try_again")
+
+
+class CoachInvalid(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class ExerciseState:
+    kind: str           # mechanical | thinking
+    status: str         # active | offer_skip | done | skipped
+    hint_level: int
+    attempts: int
+
+
+def on_attempt(s: ExerciseState, verdict: str) -> ExerciseState:
+    if s.status in ("done", "skipped"):
+        raise ValueError("exercise is finished")
+    attempts = s.attempts + 1
+    if verdict == "correct":
+        return replace(s, attempts=attempts, status="done")
+    status = "offer_skip" if attempts >= SKIP_AFTER else "active"
+    return replace(s, attempts=attempts, status=status)
+
+
+def on_hint(s: ExerciseState) -> ExerciseState:
+    if s.status in ("done", "skipped"):
+        raise ValueError("exercise is finished")
+    return replace(s, hint_level=min(MAX_HINT, s.hint_level + 1))
+
+
+def on_skip(s: ExerciseState) -> ExerciseState:
+    if s.status in ("done", "skipped"):
+        raise ValueError("exercise is finished")
+    return replace(s, status="skipped")
+
+
+def visible(opening: dict, kind: str, hint_level: int) -> dict:
+    """What the child sees for an exercise at a given hint level."""
+    hints = opening.get("hints") or []
+    out = {"intro": opening.get("intro", ""), "task": opening.get("task", ""),
+           "starter": opening.get("starter", ""), "example": "", "hints": []}
+    if kind == "mechanical":
+        out["example"] = opening.get("example", "")
+        out["hints"] = hints[:hint_level]
+    else:
+        out["hints"] = hints[:min(hint_level, MAX_HINT - 1)]
+        if hint_level >= MAX_HINT:
+            out["example"] = hints[MAX_HINT - 1] if len(hints) >= MAX_HINT else ""
+    return out
+
+
+# ---- model I/O --------------------------------------------------------------------------
+
+def coach_system() -> str:
+    return (PROMPT_DIR / "coach.md").read_text(encoding="utf-8")
+
+
+def open_request(genre: str, year_target: int, essay: str, exercise: dict) -> str:
+    return json.dumps({"mode": "open", "genre": genre, "target_year": year_target,
+                       "essay": essay, "exercise": exercise}, ensure_ascii=False)
+
+
+def check_request(genre: str, year_target: int, essay: str, exercise: dict, opening: dict,
+                  hint_level: int, attempt: str, previous: list[dict]) -> str:
+    return json.dumps({"mode": "check", "genre": genre, "target_year": year_target,
+                       "essay": essay, "exercise": exercise, "shown": opening,
+                       "hint_level": hint_level, "previous_attempts": previous[-3:],
+                       "attempt": attempt}, ensure_ascii=False)
+
+
+def _s(v: object, limit: int = 700) -> str:
+    return (v if isinstance(v, str) else "").strip()[:limit]
+
+
+def parse_open(raw: dict) -> dict:
+    if not isinstance(raw, dict):
+        raise CoachInvalid("not an object")
+    hints = [_s(h, 400) for h in (raw.get("hints") or []) if _s(h, 400)][:MAX_HINT]
+    out = {"intro": _s(raw.get("intro")), "task": _s(raw.get("task")),
+           "starter": _s(raw.get("starter"), 300), "example": _s(raw.get("example"), 400),
+           "hints": hints}
+    if not out["task"]:
+        raise CoachInvalid("task missing")
+    if len(hints) < MAX_HINT:
+        raise CoachInvalid("need 3 hints")
+    return out
+
+
+def parse_check(raw: dict) -> dict:
+    if not isinstance(raw, dict) or raw.get("verdict") not in VERDICTS:
+        raise CoachInvalid("bad verdict")
+    feedback = _s(raw.get("feedback"))
+    if not feedback:
+        raise CoachInvalid("feedback missing")
+    return {"verdict": raw["verdict"], "feedback": feedback,
+            "next_prompt": _s(raw.get("next_prompt"), 400)}
