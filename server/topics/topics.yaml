@@ -1,0 +1,41 @@
+# Topic bank. Each topic: id (stable, never reused), genre, title, prompt.
+# The prompt follows the NAPLAN style: a stimulus plus a few guiding questions.
+topics:
+  - id: n-001
+    genre: narrative
+    title: The Door in the Garden Wall
+    prompt: |
+      One afternoon you notice a small door in the garden wall that was never there before.
+      Write a story about what happens when someone opens it.
+      Think about: who opens the door, what they find, a problem they face, and how the story ends.
+  - id: n-002
+    genre: narrative
+    title: Lost and Found
+    prompt: |
+      Write a story about something important that goes missing.
+      Think about: what was lost, who is looking for it, where they search, and what they learn.
+  - id: p-001
+    genre: persuasive
+    title: Homework Should Be Banned
+    prompt: |
+      Some people think primary school students should not get homework.
+      Do you agree or disagree? Write to convince a reader of your opinion.
+      Give reasons and examples to support your point of view.
+  - id: p-002
+    genre: persuasive
+    title: Every School Needs a Vegetable Garden
+    prompt: |
+      Should every school have a vegetable garden that students look after?
+      Write to persuade your principal. Use reasons, examples and a strong conclusion.
+  - id: i-001
+    genre: information
+    title: How Bees Help Us
+    prompt: |
+      Write an information report about bees.
+      Explain what bees do, how they help plants and people, and why they need protecting.
+  - id: i-002
+    genre: information
+    title: Bridges
+    prompt: |
+      Write an information report about bridges.
+      Explain what bridges are for, some different types, and how they are built to stay strong.

@@ -1,0 +1,34 @@
+# Writing Coach runtime config.
+# Copy to config/settings.yaml and adjust. Secrets live in .env, not here.
+timezone: UTC                 # IANA name of the household's time zone, e.g. Australia/Brisbane
+host: 0.0.0.0
+port: 8765
+data_dir: data                # SQLite database and backups, relative to the repo root
+
+# Only these source IPs may use the writing app (give the tablet a fixed DHCP lease).
+ipad_ips:
+  - 192.168.1.50
+
+# Telegram private chats allowed to receive reports and send commands.
+telegram_chat_ids:
+  - 123456789
+
+# Real names replaced by placeholders before any text is sent to the language model.
+redact_names:
+  Alex: "[CHILD]"
+  Sample Primary School: "[SCHOOL]"
+
+year_target: 5                # year level the feedback aims at
+report_time: "20:30"          # nightly Telegram report, local time
+backup_keep_days: 30
+
+# Starting values; the parent changes the live ones from Telegram (/plan, /timer).
+default_quota: {narrative: 1, information: 1, persuasive: 2}
+default_timer_min: 42
+default_daily_max: 1
+
+llm:
+  base_url: https://api.deepseek.com
+  assess_model: deepseek-v4-pro
+  coach_model: deepseek-v4-flash
+  daily_cap: 200
