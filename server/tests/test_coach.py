@@ -55,7 +55,9 @@ def test_finished_exercise_rejects_changes():
     for fn in (lambda s: on_attempt(s, "correct"), on_hint, on_skip):
         with pytest.raises(ValueError):
             fn(st(status="done"))
-    assert on_skip(st()).status == "skipped"
+    with pytest.raises(ValueError):
+        on_skip(st())  # skip is offered only after several tries
+    assert on_skip(st(status="offer_skip")).status == "skipped"
 
 
 def test_parse_open_requires_task_and_three_hints():

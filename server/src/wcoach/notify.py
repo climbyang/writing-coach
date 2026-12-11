@@ -31,14 +31,16 @@ Handler = Callable[[Command], Awaitable[Reply | None]]
 
 
 class Notifier(Protocol):
-    async def send(self, text: str, buttons: Buttons | None = None) -> None: ...
+    async def send(self, text: str, buttons: Buttons | None = None) -> bool | None: ...
 
 
 class NullNotifier:
-    """Used when no Telegram token is configured: log only."""
+    """Used when no Telegram token is configured. Messages can quote the child's writing,
+    so only their size is logged."""
 
-    async def send(self, text: str, buttons: Buttons | None = None) -> None:
-        log.info("[notify] %s", text.replace("\n", " | "))
+    async def send(self, text: str, buttons: Buttons | None = None) -> bool:
+        log.info("[notify] Telegram not configured; dropped a %d-character message", len(text))
+        return True
 
 
 def _markup(buttons: Buttons | None) -> dict | None:
@@ -76,19 +78,22 @@ class TelegramBot:
                                f"{data.get('description')}")
         return data
 
-    async def send_to(self, chat_id: int, text: str, buttons: Buttons | None = None) -> None:
+    async def send_to(self, chat_id: int, text: str, buttons: Buttons | None = None) -> bool:
         payload: dict = {"chat_id": chat_id, "text": text}
         markup = _markup(buttons)
         if markup:
             payload["reply_markup"] = markup
         try:
             await self._call("sendMessage", payload)
+            return True
         except Exception as exc:  # never let a notification failure kill the daemon
-            log.warning("telegram send to %s failed: %s", chat_id, exc)
+            log.warning("telegram send to %s failed: %s", chat_id, type(exc).__name__)
+            return False
 
-    async def send(self, text: str, buttons: Buttons | None = None) -> None:
-        for chat_id in sorted(self._allowed):
-            await self.send_to(chat_id, text, buttons)
+    async def send(self, text: str, buttons: Buttons | None = None) -> bool:
+        """True when at least one allowed chat received the message."""
+        results = [await self.send_to(c, text, buttons) for c in sorted(self._allowed)]
+        return any(results)
 
     def _authorized(self, user_id: int | None, chat_id: int | None) -> bool:
         # Private chats only: chat id == user id, and both must be whitelisted.
@@ -180,10 +185,13 @@ def split_message(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
 
 
 class LongTextBot(TelegramBot):
-    async def send_to(self, chat_id: int, text: str, buttons: Buttons | None = None) -> None:
+    async def send_to(self, chat_id: int, text: str, buttons: Buttons | None = None) -> bool:
         parts = split_message(text)
+        ok = True
         for i, part in enumerate(parts):
-            await super().send_to(chat_id, part, buttons if i == len(parts) - 1 else None)
+            ok = await super().send_to(chat_id, part,
+                                       buttons if i == len(parts) - 1 else None) and ok
+        return ok
 
 
 def build_notifier(settings, http: httpx.AsyncClient, get_offset: Callable[[], int | None],

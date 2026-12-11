@@ -156,11 +156,20 @@ async function writeView(id: number): Promise<void> {
     if (finishing) return;
     finishing = true;
     editor.textarea.readOnly = true;
-    await editor.draft.flush();
-    const r = await safeApi("POST", `/api/essays/${id}/submit`);
-    if (r.ok || r.status === 409) {
+    const saved = await editor.draft.flush();
+    if (!saved && auto) {
+      // Time is up but the last words did not reach the server. The server hands in its
+      // copy at the deadline; this iPad keeps its copy so nothing is lost.
+      return route();
+    }
+    const r = saved
+      ? await safeApi("POST", `/api/essays/${id}/submit`, { rev: editor.draft.rev })
+      : { ok: false, status: 0, data: null };
+    if (r.ok) {
       editor.draft.clearLocal();
       route();
+    } else if (r.status === 409) {
+      writeView(id);  // another copy is newer: reopening shows both versions to choose from
     } else {
       finishing = false;
       editor.textarea.readOnly = auto;
@@ -340,7 +349,12 @@ async function reviseView(id: number): Promise<void> {
       btn.disabled = false;
       return message("Not saved yet", "Check the Wi-Fi, then try again.", ["OK", () => reviseView(id)]);
     }
-    await safeApi("POST", `/api/essays/${id}/revision/submit`);
+    const r = await safeApi("POST", `/api/essays/${id}/revision/submit`, { rev: editor.draft.rev });
+    if (!r.ok) {
+      btn.disabled = false;
+      if (r.status === 409) return reviseView(id);
+      return message("Couldn't hand in yet", "Your writing is safe on this iPad. Check the Wi-Fi and try again.", ["OK", () => reviseView(id)]);
+    }
     editor.draft.clearLocal();
     sessionStorage.setItem(SHOW_COMPARE, String(id));
     route();

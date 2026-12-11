@@ -58,10 +58,16 @@ class TelegramApp:
         today = now.date().isoformat()
         if now.time() < time(hh, mm) or self.parts.store.get_setting("last_report_date") == today:
             return
+        busy = self.parts.store.one(
+            "SELECT 1 FROM essays WHERE local_date = ? AND status IN "
+            "('writing', 'assessing', 'reassessing')", (today,))
+        if busy:
+            return  # wait until the feedback for the piece in progress is in
         text = self.daily_text(today)
-        self.parts.store.set_setting("last_report_date", today)
-        if text:
-            await self.notifier.send(text)
+        if not text:
+            return  # nothing written yet; a piece finished later tonight still gets reported
+        if await self.notifier.send(text) is not False:
+            self.parts.store.set_setting("last_report_date", today)
 
     # ---- data gathering -----------------------------------------------------------------
 

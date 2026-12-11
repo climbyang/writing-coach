@@ -11,6 +11,8 @@ ExecStart=@UV@ run --frozen --no-dev wcoach run
 Restart=always
 RestartSec=10
 Environment=PYTHONUNBUFFERED=1
+# The database and backups hold the child's writing: keep them private to this user.
+UMask=0077
 
 [Install]
 WantedBy=default.target

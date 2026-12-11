@@ -17,9 +17,13 @@ from conftest import TZ
 class Sink:
     def __init__(self):
         self.sent = []
+        self.fail = False
 
     async def send(self, text, buttons=None):
+        if self.fail:
+            return False
         self.sent.append(text)
+        return True
 
 
 @pytest.fixture
@@ -66,11 +70,12 @@ async def test_pair_link_uses_server_url(tg):
     assert "http://192.168.1.20:8780/pair?code=" in r.text
 
 
-async def test_report_sent_once_per_day(tg, writing, clock):
+async def test_report_sent_once_per_day(tg, writing, clock, store):
     app, sink = tg
     e = writing.start(writing.today()["offers"][0]["id"])
     writing.save_draft(e["id"], "My essay text.", 0)
     writing.submit(e["id"])
+    store.exec("UPDATE essays SET status = 'coaching' WHERE id = ?", (e["id"],))
     await app.nightly_report()          # 09:00 local: too early
     assert sink.sent == []
     clock.advance(hours=12)             # 21:00 local
@@ -101,3 +106,28 @@ async def test_non_allowlisted_chat_ignored():
 def test_split_message_respects_limit():
     parts = split_message("\n".join(["x" * 30] * 10), limit=100)
     assert all(len(p) <= 100 for p in parts) and "".join(parts).count("x") == 300
+
+
+async def test_report_waits_for_late_writing_and_failed_delivery(tg, writing, clock, store):
+    app, sink = tg
+    clock.advance(hours=12)             # 21:00 local, nothing written yet
+    await app.nightly_report()
+    e = writing.start(writing.today()["offers"][0]["id"])
+    writing.save_draft(e["id"], "Late essay.", 0)
+    writing.submit(e["id"])
+    await app.nightly_report()          # still being assessed: wait
+    assert sink.sent == []
+    store.exec("UPDATE essays SET status = 'coaching' WHERE id = ?", (e["id"],))
+    sink.fail = True
+    await app.nightly_report()          # Telegram down: not marked as sent
+    sink.fail = False
+    await app.nightly_report()
+    assert len(sink.sent) == 1
+
+
+async def test_null_notifier_never_logs_text(caplog):
+    import logging
+    from wcoach.notify import NullNotifier
+    caplog.set_level(logging.INFO)
+    await NullNotifier().send("Ali wrote: my secret essay sentence")
+    assert "secret" not in caplog.text and "Ali" not in caplog.text

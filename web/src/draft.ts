@@ -116,8 +116,10 @@ export class DraftSync {
 
   /** Save now and report whether everything typed reached the server. */
   async flush(): Promise<boolean> {
+    // A save already in flight may finish with the text still dirty: wait for it, then save.
+    for (let i = 0; i < 100 && this.inflight; i++) await new Promise((r) => setTimeout(r, 100));
     await this.tick();
-    return !this.dirty;
+    return !this.dirty && !this.inflight && !this.pendingServer;
   }
 
   clearLocal(): void {

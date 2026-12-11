@@ -6,7 +6,7 @@ import pytest
 from wcoach.flow import Flow, FlowConfig, TeacherBusy
 from wcoach.llm import LLMError, MockProvider, UsageGuard
 from wcoach.rubric import CRITERIA
-from wcoach.writing import Conflict
+from wcoach.writing import Conflict, NotAllowed
 
 ESSAY = ("Ali thinks dogs are great pets. Firstly, they is loyal. "
          "Secondly, dogs keep you fit because you walk them.")
@@ -61,6 +61,13 @@ def env(store, writing, clock):
     return flow, provider, notes
 
 
+async def give_up(flow, ex_id: int) -> None:
+    """Four wrong answers unlock skip; then skip."""
+    for n in range(1, 5):
+        await flow.attempt(ex_id, f"not right {n}", n)
+    flow.skip(ex_id)
+
+
 def submitted_essay(writing, text=ESSAY):
     offer = writing.today()["offers"][0]
     e = writing.start(offer["id"])
@@ -82,8 +89,7 @@ async def test_flow_end_to_end_with_mock(env, writing):
     assert mech["kind"] == "mechanical" and mech["shown"]["example"] == "they are loyal"
     r = await flow.attempt(mech["id"], "Firstly, they are loyal.", 1)
     assert r["status"] == "done"
-    await flow.attempt(think["id"], "dogs keep you fit", 1)
-    flow.skip(think["id"])
+    await give_up(flow, think["id"])
     assert writing.essay(eid)["status"] == "revising"
     assert writing.essay(eid)["revision_text"] == ESSAY
     flow.save_revision(eid, ESSAY.replace("they is", "they are"), 0)
@@ -100,7 +106,7 @@ async def test_reassess_request_omits_first_scores(env, writing):
     eid = submitted_essay(writing)
     await flow.process(eid)
     for ex in flow.child_view(eid)["exercises"]:
-        flow.skip(ex["id"])
+        await give_up(flow, ex["id"])
     flow.submit_revision(eid)
     provider.calls.clear()
     await flow.process(eid)
@@ -160,3 +166,73 @@ async def test_daily_cap_stops_calls(env, writing, store, clock):
     eid = submitted_essay(writing)
     await flow.process(eid)
     assert writing.essay(eid)["status"] == "assess_failed"
+
+
+async def test_every_model_field_is_redacted(env, writing):
+    flow, provider, _ = env
+    writing.assign_topic("persuasive", "Why Ali loves dogs", "Ali, tell us why.")
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    mech = flow.child_view(eid)["exercises"][0]
+    await flow.attempt(mech["id"], "Ali wrote it wrong", 1)       # earlier answer with the name
+    await flow.attempt(mech["id"], "Ali says they are loyal", 2)  # history is resent here
+    assert provider.calls and all("Ali" not in user for _, user, _ in provider.calls)
+    # names come back in what the child sees
+    assert flow.exercise_view(mech["id"])["history"][1]["text"] == "Ali says they are loyal"
+
+
+async def test_unexpected_model_error_still_retryable(env, writing):
+    flow, provider, notes = env
+    eid = submitted_essay(writing)
+    provider.queue(RuntimeError("boom"))
+    await flow.process(eid)
+    assert writing.essay(eid)["status"] == "assess_failed"
+    assert len(notes.sent) == 1
+
+
+async def test_wrong_typed_lists_do_not_crash(env, writing):
+    flow, provider, _ = env
+    eid = submitted_essay(writing)
+    reply = assessor_reply(ESSAY, writing.essay(eid)["genre"])
+    provider.queue({**reply, "strengths": {"quote": "x"}, "fact_flags": 3})
+    await flow.process(eid)
+    assert writing.essay(eid)["status"] == "coaching"
+
+
+async def test_skip_during_check_is_not_overwritten(env, writing, store):
+    flow, provider, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    ex = flow.child_view(eid)["exercises"][1]
+    store.exec("UPDATE exercises SET status = 'offer_skip', attempts = 4 WHERE id = ?",
+               (ex["id"],))
+
+    def skip_while_checking(system, user):
+        flow.skip(ex["id"])  # the child taps skip while the model is still thinking
+        return {"verdict": "try_again", "feedback": "f", "next_prompt": "n"}
+
+    provider.fallback, old = skip_while_checking, provider.fallback
+    with pytest.raises(NotAllowed):
+        await flow.attempt(ex["id"], "late answer", 5)
+    provider.fallback = old
+    assert flow.exercise_view(ex["id"])["status"] == "skipped"
+
+
+async def test_skip_before_offer_is_refused(env, writing):
+    flow, _, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    with pytest.raises(NotAllowed):
+        flow.skip(flow.child_view(eid)["exercises"][0]["id"])
+
+
+async def test_revision_submit_checks_rev(env, writing):
+    flow, _, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    for ex in flow.child_view(eid)["exercises"]:
+        await give_up(flow, ex["id"])
+    flow.save_revision(eid, "newer text from another tab", 0)
+    with pytest.raises(Conflict):
+        flow.submit_revision(eid, rev=0)
+    assert flow.submit_revision(eid, rev=1)

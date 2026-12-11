@@ -159,6 +159,12 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
             return error(503, "teacher_busy")
         return f.exercise_view(ex_id(request))
 
+    async def optional_rev(request: Request) -> int | None:
+        if not await request.body():
+            return None
+        body = await json_body(request)
+        return field(body, "rev", int) if "rev" in body else None
+
     async def save_revision(request: Request) -> Any:
         body = await json_body(request)
         rev = need_flow().save_revision(essay_id(request), field(body, "text", str),
@@ -167,7 +173,7 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
 
     async def submit_revision(request: Request) -> Any:
         eid = essay_id(request)
-        if need_flow().submit_revision(eid):
+        if need_flow().submit_revision(eid, await optional_rev(request)):
             on_submitted(eid)
         return JSONResponse({"status": writing.essay(eid)["status"]}, status_code=202)
 
@@ -193,7 +199,7 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
 
     async def submit(request: Request) -> Any:
         eid = essay_id(request)
-        if writing.submit(eid, "manual"):
+        if writing.submit(eid, "manual", rev=await optional_rev(request)):
             on_submitted(eid)
         return JSONResponse({"status": writing.essay(eid)["status"]}, status_code=202)
 

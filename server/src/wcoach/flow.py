@@ -84,8 +84,12 @@ class Flow:
     # ---- model calls --------------------------------------------------------------------
 
     async def _call(self, system: str, user: str, model: str, timeout: float) -> dict:
+        """The only path to the model: every outgoing field (essay, titles, quotes, earlier
+        answers) is redacted here, and names are restored in the reply."""
         self.guard.charge()
-        return await self.provider.complete_json(system, user, model=model, timeout=timeout)
+        red, mapping = redact(user, self.cfg.redact_names)
+        raw = await self.provider.complete_json(system, red, model=model, timeout=timeout)
+        return restore_obj(raw, mapping)  # type: ignore[return-value]
 
     async def process(self, essay_id: int) -> None:
         e = self.writing.essay(essay_id)
@@ -123,22 +127,26 @@ class Flow:
             if version == "draft":
                 await self._open_all(essay_id)
             self._set_status(essay_id, ok_status, None)
-        except (LLMError, AssessInvalid) as exc:
-            log.warning("assessment of essay %s failed: %s", essay_id, type(exc).__name__)
-            self._set_status(essay_id, fail_status, str(exc)[:200])
-            await self.notify(f"⚠️ 作文 #{essay_id}《{e['title']}》AI 点评失败：{exc}。"
+        except Exception as exc:  # any failure must leave a retryable state, never "assessing"
+            known = isinstance(exc, (LLMError, AssessInvalid))
+            if known:
+                log.warning("assessment of essay %s failed: %s", essay_id, type(exc).__name__)
+            else:
+                log.exception("assessment of essay %s crashed", essay_id)
+            reason = str(exc)[:200] if known else type(exc).__name__
+            self._set_status(essay_id, fail_status, reason)
+            await self.notify(f"⚠️ 作文 #{essay_id}《{e['title']}》AI 点评失败：{reason}。"
                               "孩子的作文已保存，可在 iPad 上点“重试”。")
 
     async def _assess(self, e: dict, text: str):
-        red, mapping = redact(text, self.cfg.redact_names)
         system, user = build_request(e["genre"], self.cfg.year_target, e["title"],
-                                     e["prompt"], red)
+                                     e["prompt"], text)
         last: Exception | None = None
         for _ in range(2):  # one retry on a malformed reply
             raw = await self._call(system, user, self.cfg.assess_model,
                                    self.cfg.assess_timeout_s)
             try:
-                return validate(restore_obj(raw, mapping), e["genre"], text)
+                return validate(raw, e["genre"], text)
             except AssessInvalid as exc:
                 last = exc
         assert last is not None
@@ -158,14 +166,14 @@ class Flow:
         if ex["last_prompt"]:
             return json.loads(ex["last_prompt"])
         e = self.writing.essay(ex["essay_id"])
-        red, mapping = redact(e["draft_text"], self.cfg.redact_names)
-        user = coach.open_request(e["genre"], self.cfg.year_target, red, self._ex_payload(ex))
+        user = coach.open_request(e["genre"], self.cfg.year_target, e["draft_text"],
+                                  self._ex_payload(ex))
         last: Exception | None = None
         for _ in range(2):
             raw = await self._call(coach.coach_system(), user, self.cfg.coach_model,
                                    self.cfg.coach_timeout_s)
             try:
-                opening = coach.parse_open(restore_obj(raw, mapping))
+                opening = coach.parse_open(raw)
                 break
             except coach.CoachInvalid as exc:
                 last = exc
@@ -193,6 +201,12 @@ class Flow:
     def _state(ex: dict) -> coach.ExerciseState:
         return coach.ExerciseState(ex["kind"], ex["status"], ex["hint_level"], ex["attempts"])
 
+    def _transition(self, step, ex: dict) -> coach.ExerciseState:
+        try:
+            return step(self._state(ex))
+        except ValueError as exc:
+            raise NotAllowed(str(exc)) from exc
+
     def _require_coaching(self, essay_id: int) -> dict:
         e = self.writing.essay(essay_id)
         if e["status"] != "coaching":
@@ -217,23 +231,23 @@ class Flow:
         opening = await self.open_exercise(ex_id)
         previous = [{"text": r["text"], "verdict": r["verdict"]} for r in self.store.all(
             "SELECT text, verdict FROM attempts WHERE exercise_id = ? ORDER BY n", (ex_id,))]
-        red_essay, mapping = redact(e["draft_text"], self.cfg.redact_names)
-        red_attempt, m2 = redact(text, self.cfg.redact_names)
-        mapping = {**m2, **mapping}
-        user = coach.check_request(e["genre"], self.cfg.year_target, red_essay,
+        user = coach.check_request(e["genre"], self.cfg.year_target, e["draft_text"],
                                    self._ex_payload(ex),
                                    coach.visible(opening, ex["kind"], ex["hint_level"]),
-                                   ex["hint_level"], red_attempt, previous)
+                                   ex["hint_level"], text, previous)
         try:
             raw = await self._call(coach.coach_system(), user, self.cfg.coach_model,
                                    self.cfg.coach_timeout_s)
-            result = coach.parse_check(restore_obj(raw, mapping))
+            result = coach.parse_check(raw)
         except (LLMError, coach.CoachInvalid) as exc:
             log.warning("coach check failed for exercise %s: %s", ex_id, type(exc).__name__)
             raise TeacherBusy("the coach model did not answer") from exc
         new = coach.on_attempt(state, result["verdict"])
         with self.store.tx() as db:
-            cur = db.execute("SELECT attempts FROM exercises WHERE id = ?", (ex_id,)).fetchone()
+            cur = db.execute("SELECT attempts, status FROM exercises WHERE id = ?",
+                             (ex_id,)).fetchone()
+            if cur["status"] in ("done", "skipped"):
+                raise NotAllowed("exercise finished")  # skipped while the model was checking
             if cur["attempts"] != ex["attempts"]:
                 raise Conflict("", cur["attempts"])  # a parallel attempt won the race
             db.execute("INSERT INTO attempts(exercise_id, n, text, verdict, feedback, "
@@ -250,7 +264,7 @@ class Flow:
     def hint(self, ex_id: int) -> dict:
         ex = self._exercise(ex_id)
         self._require_coaching(ex["essay_id"])
-        new = coach.on_hint(self._state(ex))
+        new = self._transition(coach.on_hint, ex)
         self.store.exec("UPDATE exercises SET hint_level = ? WHERE id = ?",
                         (new.hint_level, ex_id))
         return self.exercise_view(ex_id)
@@ -258,7 +272,7 @@ class Flow:
     def skip(self, ex_id: int) -> dict:
         ex = self._exercise(ex_id)
         self._require_coaching(ex["essay_id"])
-        new = coach.on_skip(self._state(ex))
+        new = self._transition(coach.on_skip, ex)
         self.store.exec("UPDATE exercises SET status = ? WHERE id = ?", (new.status, ex_id))
         self._maybe_finish_coaching(ex["essay_id"])
         return self.exercise_view(ex_id)
@@ -308,13 +322,16 @@ class Flow:
                        "WHERE id = ?", (text, essay_id))
             return r["revision_rev"] + 1
 
-    def submit_revision(self, essay_id: int) -> bool:
+    def submit_revision(self, essay_id: int, rev: int | None = None) -> bool:
         with self.store.tx() as db:
-            r = db.execute("SELECT status FROM essays WHERE id = ?", (essay_id,)).fetchone()
+            r = db.execute("SELECT status, revision_text, revision_rev FROM essays WHERE id = ?",
+                           (essay_id,)).fetchone()
             if r is None:
                 raise NotFound(f"essay {essay_id}")
             if r["status"] != "revising":
                 return False
+            if rev is not None and rev != r["revision_rev"]:
+                raise Conflict(r["revision_text"] or "", r["revision_rev"])
             db.execute("UPDATE essays SET status = 'reassessing', revision_submitted_at = ? "
                        "WHERE id = ?", (iso(self.clock()), essay_id))
         return True

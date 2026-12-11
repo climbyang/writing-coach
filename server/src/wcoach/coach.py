@@ -55,6 +55,8 @@ def on_hint(s: ExerciseState) -> ExerciseState:
 def on_skip(s: ExerciseState) -> ExerciseState:
     if s.status in ("done", "skipped"):
         raise ValueError("exercise is finished")
+    if s.status != "offer_skip":
+        raise ValueError("skip is offered only after several tries")
     return replace(s, status="skipped")
 
 

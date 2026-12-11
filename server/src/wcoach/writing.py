@@ -278,15 +278,22 @@ class WritingService:
              max(0, paste_chars)))
 
     def submit(self, essay_id: int, kind: str = "manual",
-               now: datetime | None = None) -> bool:
-        """Freeze the draft and move on to assessment. Returns False if already submitted."""
+               now: datetime | None = None, rev: int | None = None) -> bool:
+        """Freeze the draft and move on to assessment. Returns False if already submitted.
+        With rev, the hand-in is refused unless the server copy is the one the client saw.
+        A hand-in after the deadline (plus grace) is recorded as a timeout."""
         now = now or self.clock()
         with self.store.tx() as db:
-            r = db.execute("SELECT status FROM essays WHERE id = ?", (essay_id,)).fetchone()
+            r = db.execute("SELECT status, deadline_at, draft_text, draft_rev FROM essays "
+                           "WHERE id = ?", (essay_id,)).fetchone()
             if r is None:
                 raise NotFound(f"essay {essay_id}")
             if r["status"] != "writing":
                 return False
+            if rev is not None and rev != r["draft_rev"]:
+                raise Conflict(r["draft_text"] or "", r["draft_rev"])
+            if now > parse(r["deadline_at"]) + GRACE:
+                kind = "timeout"
             db.execute("UPDATE essays SET status = 'assessing', submitted_at = ?, "
                        "submit_kind = ? WHERE id = ?", (iso(now), kind, essay_id))
         return True

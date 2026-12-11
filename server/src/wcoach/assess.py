@@ -87,6 +87,11 @@ _CHAR_MAP = str.maketrans({"‘": "'", "’": "'", "‚": "'", "′": "'",
                            "–": "-", "—": "-", " ": " "})
 
 
+def _list(v: object) -> list:
+    """A model field that should be a list; anything else counts as empty."""
+    return v if isinstance(v, list) else []
+
+
 def _normalize(text: str) -> tuple[str, list[int]]:
     """Fold curly quotes/dashes and collapse whitespace runs; return the folded text and,
     for each folded character, its index in the original."""
@@ -206,10 +211,10 @@ def validate(raw: dict, genre: Genre, essay: str) -> Assessment:
                                        evidence))
 
     strengths = [n for n in (_note(s, essay, "comment", invalid, "strength")
-                             for s in (raw.get("strengths") or [])[:2]) if n]
+                             for s in _list(raw.get("strengths"))[:2]) if n]
 
     priorities: list[Priority] = []
-    for p in (raw.get("priorities") or [])[:MAX_PRIORITIES]:
+    for p in _list(raw.get("priorities"))[:MAX_PRIORITIES]:
         if not isinstance(p, dict):
             continue
         span = find_quote(essay, _str(p.get("quote")))
@@ -224,7 +229,7 @@ def validate(raw: dict, genre: Genre, essay: str) -> Assessment:
         raise AssessInvalid("no usable priority")
 
     facts = [n for n in (_note(f, essay, "note", invalid, "fact")
-                         for f in (raw.get("fact_flags") or [])[:2]) if n]
+                         for f in _list(raw.get("fact_flags"))[:2]) if n]
 
     levels = {r.id: r.level for r in results}
     return Assessment(

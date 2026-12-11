@@ -122,3 +122,18 @@ def test_minute_records_are_idempotent(writing, store):
     writing.record_minute(e["id"], "draft", 3, 45, 1, 120)
     rows = store.all("SELECT * FROM essay_minutes")
     assert len(rows) == 1 and rows[0]["words"] == 45 and rows[0]["paste_chars"] == 120
+
+
+def test_submit_with_stale_rev_conflicts(writing):
+    e = writing.start(writing.today()["offers"][0]["id"])
+    writing.save_draft(e["id"], "first", 0)
+    with pytest.raises(Conflict):
+        writing.submit(e["id"], rev=0)
+    assert writing.submit(e["id"], rev=1)
+
+
+def test_late_manual_submit_recorded_as_timeout(writing, clock):
+    e = writing.start(writing.today()["offers"][0]["id"])
+    clock.advance(minutes=60)
+    assert writing.submit(e["id"], "manual")
+    assert writing.essay(e["id"])["submit_kind"] == "timeout"
