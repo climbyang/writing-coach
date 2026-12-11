@@ -19,7 +19,7 @@ class ConfigError(RuntimeError):
 @dataclass(frozen=True)
 class LLMSettings:
     base_url: str = "https://api.deepseek.com"
-    assess_model: str = "deepseek-v4-pro"
+    assess_model: str = "deepseek-v4-flash"
     coach_model: str = "deepseek-v4-flash"
     daily_cap: int = 200
     assess_timeout_s: float = 180.0

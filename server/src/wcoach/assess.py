@@ -1,0 +1,235 @@
+"""Assessment request building and strict validation of the model's reply.
+
+The model proposes a level and evidence per criterion; this module checks every quote
+against the essay, drops what it cannot find, and computes the total itself. A reply with
+structural faults (missing or duplicate criteria, out-of-range levels, no usable priority)
+raises AssessInvalid so the caller can retry once.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from wcoach.rubric import CRITERIA, RUBRIC_VERSION, Genre, Total, total
+
+PROMPT_DIR = Path(__file__).parent / "prompts"
+ASSESSOR_PROMPT_VERSION = "assessor-1"
+MAX_PRIORITIES = 3
+KINDS = ("mechanical", "thinking")
+
+
+class AssessInvalid(ValueError):
+    pass
+
+
+@dataclass
+class Evidence:
+    quote: str
+    start: int
+    end: int
+
+
+@dataclass
+class CriterionResult:
+    id: str
+    label: str
+    max: int
+    level: int | None
+    reason: str
+    evidence: list[Evidence] = field(default_factory=list)
+
+
+@dataclass
+class Note:
+    quote: str
+    start: int
+    end: int
+    comment: str
+
+
+@dataclass
+class Priority:
+    skill: str
+    kind: str
+    quote: str
+    start: int
+    end: int
+    why: str
+    goal: str
+
+
+@dataclass
+class Assessment:
+    genre: str
+    criteria: list[CriterionResult]
+    strengths: list[Note]
+    priorities: list[Priority]
+    fact_flags: list[Note]
+    summary: str
+    parent_summary: str
+    invalid: list[str]
+    total: Total | None
+    rubric_version: str = RUBRIC_VERSION
+    prompt_version: str = ASSESSOR_PROMPT_VERSION
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False)
+
+    def levels(self) -> dict[str, int | None]:
+        return {c.id: c.level for c in self.criteria}
+
+
+# ---- quote matching ---------------------------------------------------------------------
+
+_CHAR_MAP = str.maketrans({"‘": "'", "’": "'", "‚": "'", "′": "'",
+                           "“": '"', "”": '"', "„": '"', "″": '"',
+                           "–": "-", "—": "-", " ": " "})
+
+
+def _normalize(text: str) -> tuple[str, list[int]]:
+    """Fold curly quotes/dashes and collapse whitespace runs; return the folded text and,
+    for each folded character, its index in the original."""
+    out: list[str] = []
+    index: list[int] = []
+    prev_space = False
+    for i, ch in enumerate(text):
+        ch = ch.translate(_CHAR_MAP)
+        if ch.isspace():
+            if prev_space:
+                continue
+            ch = " "
+            prev_space = True
+        else:
+            prev_space = False
+        out.append(ch)
+        index.append(i)
+    return "".join(out), index
+
+
+def find_quote(essay: str, quote: str, occurrence: int = 0) -> tuple[int, int] | None:
+    """Locate quote in essay allowing only quote-mark, dash and whitespace differences.
+    Returns (start, end) offsets into the original essay, or None."""
+    q, _ = _normalize(quote.strip())
+    q = q.strip().strip('"').strip()
+    if not q:
+        return None
+    hay, index = _normalize(essay)
+    pos = -1
+    for _ in range(occurrence + 1):
+        pos = hay.find(q, pos + 1)
+        if pos < 0:
+            return None
+    return index[pos], index[pos + len(q) - 1] + 1
+
+
+# ---- request ----------------------------------------------------------------------------
+
+def assessor_system() -> str:
+    return (PROMPT_DIR / "assessor.md").read_text(encoding="utf-8")
+
+
+def build_request(genre: Genre, year_target: int, title: str, prompt: str,
+                  essay_text: str) -> tuple[str, str]:
+    payload = {
+        "genre": genre,
+        "target_year": year_target,
+        "task_title": title,
+        "task_prompt": prompt,
+        "criteria": [{"id": c.id, "label": c.label, "max": c.max} for c in CRITERIA[genre]],
+        "essay": essay_text,
+    }
+    return assessor_system(), json.dumps(payload, ensure_ascii=False)
+
+
+# ---- validation -------------------------------------------------------------------------
+
+def _str(v: object, limit: int = 600) -> str:
+    return (v if isinstance(v, str) else "").strip()[:limit]
+
+
+def _note(item: object, essay: str, comment_key: str, invalid: list[str],
+          where: str) -> Note | None:
+    if not isinstance(item, dict):
+        return None
+    quote = _str(item.get("quote"))
+    span = find_quote(essay, quote)
+    if span is None:
+        invalid.append(f"{where}: quote not found")
+        return None
+    return Note(essay[span[0]:span[1]], span[0], span[1], _str(item.get(comment_key)))
+
+
+def validate(raw: dict, genre: Genre, essay: str) -> Assessment:
+    if not isinstance(raw, dict):
+        raise AssessInvalid("reply is not an object")
+    invalid: list[str] = []
+    spec = {c.id: c for c in CRITERIA[genre]}
+
+    items = raw.get("criteria")
+    if not isinstance(items, list):
+        raise AssessInvalid("criteria missing")
+    seen: dict[str, dict] = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get("id") not in spec:
+            raise AssessInvalid(f"unknown criterion {item!r:.60}")
+        if item["id"] in seen:
+            raise AssessInvalid(f"duplicate criterion {item['id']}")
+        seen[item["id"]] = item
+    missing = set(spec) - set(seen)
+    if missing:
+        raise AssessInvalid(f"missing criteria {sorted(missing)}")
+
+    results: list[CriterionResult] = []
+    for cid, c in spec.items():
+        item = seen[cid]
+        level = item.get("level")
+        if level is not None:
+            if isinstance(level, bool) or not isinstance(level, int) or not 0 <= level <= c.max:
+                raise AssessInvalid(f"{cid} level {level!r} outside 0..{c.max}")
+        evidence: list[Evidence] = []
+        quotes = item.get("evidence") or []
+        if not isinstance(quotes, list):
+            quotes = []
+        lost = False
+        for q in quotes[:3]:
+            span = find_quote(essay, _str(q.get("quote") if isinstance(q, dict) else q))
+            if span is None:
+                lost = True
+                continue
+            evidence.append(Evidence(essay[span[0]:span[1]], span[0], span[1]))
+        if level is not None and (lost or not evidence):
+            # A rating whose evidence is invented or absent is not shown as a rating.
+            invalid.append(f"{cid}: evidence {'not found' if lost else 'missing'}")
+            level = None
+        results.append(CriterionResult(cid, c.label, c.max, level, _str(item.get("reason")),
+                                       evidence))
+
+    strengths = [n for n in (_note(s, essay, "comment", invalid, "strength")
+                             for s in (raw.get("strengths") or [])[:2]) if n]
+
+    priorities: list[Priority] = []
+    for p in (raw.get("priorities") or [])[:MAX_PRIORITIES]:
+        if not isinstance(p, dict):
+            continue
+        span = find_quote(essay, _str(p.get("quote")))
+        if span is None:
+            invalid.append("priority: quote not found")
+            continue
+        kind = p.get("kind") if p.get("kind") in KINDS else "thinking"
+        priorities.append(Priority(_str(p.get("skill"), 60) or "general", kind,
+                                   essay[span[0]:span[1]], span[0], span[1],
+                                   _str(p.get("why")), _str(p.get("goal"))))
+    if not priorities:
+        raise AssessInvalid("no usable priority")
+
+    facts = [n for n in (_note(f, essay, "note", invalid, "fact")
+                         for f in (raw.get("fact_flags") or [])[:5]) if n]
+
+    levels = {r.id: r.level for r in results}
+    return Assessment(
+        genre=genre, criteria=results, strengths=strengths, priorities=priorities,
+        fact_flags=facts, summary=_str(raw.get("summary")),
+        parent_summary=_str(raw.get("parent_summary"), 1200), invalid=invalid,
+        total=total(genre, levels),
+    )

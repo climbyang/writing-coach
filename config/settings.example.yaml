@@ -29,6 +29,6 @@ default_daily_max: 1
 
 llm:
   base_url: https://api.deepseek.com
-  assess_model: deepseek-v4-pro
+  assess_model: deepseek-v4-flash
   coach_model: deepseek-v4-flash
   daily_cap: 200
