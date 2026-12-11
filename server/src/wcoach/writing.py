@@ -198,7 +198,10 @@ class WritingService:
             return {"mode": essay["status"], "essay_id": essay["id"], "week": prog}
         if not writable_today(prog["written_today"], self.daily_max(), prog["left"]):
             week_left = any(v > 0 for v in prog["left"].values())
-            return {"mode": "done_today" if week_left else "week_done", "week": prog}
+            last = self.store.one("SELECT id FROM essays WHERE local_date = ? ORDER BY id DESC "
+                                  "LIMIT 1", (self.local_date(now).isoformat(),))
+            return {"mode": "done_today" if week_left else "week_done", "week": prog,
+                    "last_essay_id": last["id"] if last else None}
         topics = self.offers(now)
         return {"mode": "offers", "week": prog, "timer_min": self.timer_min(),
                 "offers": [{"id": t.id, "genre": t.genre, "title": t.title,
