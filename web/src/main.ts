@@ -6,6 +6,9 @@ import { DraftState } from "./draft";
 import { makeEditor } from "./editor";
 
 let cleanups: Array<() => void> = [];
+// Set when a revision is handed in, so the before/after comparison is shown once even if
+// more writing is allowed today.
+const SHOW_COMPARE = "wc_show_compare";
 
 function reset(): void {
   for (const c of cleanups) c();
@@ -60,6 +63,11 @@ async function route(): Promise<void> {
     return;
   }
   const t = r.data;
+  const pending = sessionStorage.getItem(SHOW_COMPARE);
+  if (pending && (t.mode === "offers" || t.mode === "done_today" || t.mode === "week_done")) {
+    sessionStorage.removeItem(SHOW_COMPARE);
+    if (t.mode === "offers") return compareView(Number(pending));
+  }
   switch (t.mode) {
     case "offers": return offersView(t);
     case "writing": return writeView(t.essay_id);
@@ -232,7 +240,7 @@ function feedbackBlock(v: any): HTMLElement {
       ...a.strengths.map((s: any) => h("p", {}, h("q", {}, s.quote), " — ", s.comment))),
     a.fact_flags.length ? h("div", { class: "card facts" }, h("h3", {}, "Let's check these facts 🔎"),
       ...a.fact_flags.map((f: any) => h("p", {}, h("q", {}, f.quote), " — ", f.comment))) : null,
-    h("details", {}, h("summary", {}, "Your writing"), highlighted(text, spans)),
+    h("details", {}, h("summary", {}, "Show my writing"), highlighted(text, spans)),
     scoreBlock(a));
 }
 
@@ -334,13 +342,15 @@ async function reviseView(id: number): Promise<void> {
     }
     await safeApi("POST", `/api/essays/${id}/revision/submit`);
     editor.draft.clearLocal();
+    sessionStorage.setItem(SHOW_COMPARE, String(id));
     route();
   };
   mount(header(`Improve: ${e.title}`, saveState, words),
     h("main", { class: "write" },
       h("p", { class: "lead" }, "Now make your whole piece better. Use what you just practised — fix the same kinds of things everywhere, not just in one sentence. Take your time. ⏳"),
       h("div", { class: "card" }, h("h3", {}, "What to work on"), h("ul", {}, ...goals)),
-      h("details", {}, h("summary", {}, "Your first draft"), h("div", { class: "essay-text" }, e.draft_text)),
+      h("details", {}, h("summary", {}, "Show my first draft"), h("div", { class: "essay-text" }, e.draft_text)),
+      h("p", { class: "editor-label" }, "Your improved writing:"),
       editor.el,
       h("div", { class: "row end" },
         h("button", { class: "btn", onclick: (ev: Event) => submit(ev.target as HTMLButtonElement) }, "Hand in my improved writing"))));
@@ -362,6 +372,13 @@ async function doneView(t: any): Promise<void> {
   mount(h("main", { class: "center" }, ...parts));
 }
 
+async function compareView(id: number): Promise<void> {
+  const r = await safeApi("GET", `/api/essays/${id}`);
+  if (!r.ok || !r.data.compare) return route();
+  mount(h("main", { class: "center" }, h("h2", {}, "Well done for improving your writing! 🎉"),
+    compareBlock(r.data), h("button", { class: "btn", onclick: route }, "Continue")));
+}
+
 function compareBlock(v: any): HTMLElement {
   const c = v.compare;
   const rows = c.criteria.map((r: any) => {
@@ -374,7 +391,7 @@ function compareBlock(v: any): HTMLElement {
   return h("section", { class: "card compare" },
     h("h3", {}, `${v.essay.title}: first draft → improved`),
     h("p", { class: "big" }, `${fmt(c.before)} → ${fmt(c.after)}`),
-    h("table", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "First"), h("th", {}, "Improved"), h("th", {}, "Max")), ...rows),
+    h("table", {}, h("tr", {}, h("th", {}, ""), h("th", { class: "num" }, "First"), h("th", { class: "num" }, "Improved"), h("th", { class: "num" }, "Max")), ...rows),
     h("p", { class: "muted small" }, "Practice estimate, not an official NAPLAN score."),
     v.revision?.summary ? h("p", {}, v.revision.summary) : null);
 }

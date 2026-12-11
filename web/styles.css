@@ -41,7 +41,11 @@ h3 { font-size: 1.1rem; margin: 0 0 0.4em; }
 .genre { text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.8rem; color: var(--accent); font-weight: 700; }
 .prompt { white-space: pre-wrap; }
 .task { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 16px; margin: 12px 0; }
-.task summary, details summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 600; }
+.task summary, details summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 600; color: var(--accent); }
+details summary::-webkit-details-marker { display: none; }
+details summary::before { content: "▸"; display: inline-block; width: 1.2em; transition: transform 0.15s; }
+details[open] > summary::before { transform: rotate(90deg); }
+.editor-label { font-weight: 600; margin: 16px 0 4px; }
 .writing-box { width: 100%; min-height: 55vh; padding: 16px; font-size: 1.15rem; line-height: 1.7; border: 1px solid var(--line);
   border-radius: var(--radius); background: var(--card); resize: vertical; font-family: Georgia, "Times New Roman", serif; }
 .attempt-box { width: 100%; padding: 12px; font-size: 1.1rem; border: 1px solid var(--line); border-radius: 10px; font-family: inherit; margin-top: 8px; }
@@ -64,6 +68,6 @@ q { font-style: italic; }
 .nudge { font-weight: 600; }
 .scores table, .compare table { width: 100%; border-collapse: collapse; }
 td, th { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; }
-td.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tr.up td { background: var(--good); }
 @media (max-width: 700px) { .conflict-pair { grid-template-columns: 1fr; } }

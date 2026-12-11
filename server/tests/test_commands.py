@@ -1,0 +1,103 @@
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from wcoach.app import Parts
+from wcoach.auth import Auth
+from wcoach.config import Settings
+from wcoach.flow import Flow, FlowConfig
+from wcoach.llm import MockProvider, UsageGuard
+from wcoach.notify import Command, TelegramBot, split_message
+from wcoach.telegram_app import TelegramApp, parse_plan
+
+from conftest import TZ
+
+
+class Sink:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, text, buttons=None):
+        self.sent.append(text)
+
+
+@pytest.fixture
+def tg(store, writing, clock):
+    s = replace(Settings(), timezone="Etc/GMT-10", report_time="20:30",
+                server_url="http://192.168.1.20:8765")
+    guard = UsageGuard(store, 10, lambda: writing.local_date())
+    flow = Flow(store, writing, MockProvider(), guard,
+                FlowConfig(5, {}, "m", "m"), Sink(), clock)
+    parts = Parts(s, store, writing, Auth(store, frozenset()), flow, clock)
+    sink = Sink()
+    return TelegramApp(parts, sink), sink
+
+
+def cmd(name, arg=""):
+    return Command(1, 1, name, arg)
+
+
+async def test_plan_command_parses_and_rejects_bad_input(tg, writing):
+    app, _ = tg
+    r = await app.handle(cmd("plan", "persuasive=3 n=0"))
+    assert r.text.startswith("✅")
+    assert writing.quota() == {"narrative": 0, "persuasive": 3, "information": 1}
+    bad = await app.handle(cmd("plan", "poetry=2"))
+    assert bad.text.startswith("❌")
+    assert writing.quota()["persuasive"] == 3
+    with pytest.raises(ValueError):
+        parse_plan("persuasive=15")
+
+
+async def test_timer_and_assign(tg, writing):
+    app, _ = tg
+    assert (await app.handle(cmd("timer", "15"))).text.startswith("✅")
+    assert writing.timer_min() == 15
+    assert (await app.handle(cmd("timer", "abc"))).text.startswith("❌")
+    r = await app.handle(cmd("assign", "persuasive Pets at school | Should pets come to class?"))
+    assert "议论文《Pets at school》" in r.text
+    assert writing.today()["offers"][0]["title"] == "Pets at school"
+
+
+async def test_pair_link_uses_server_url(tg):
+    app, _ = tg
+    r = await app.handle(cmd("pair"))
+    assert "http://192.168.1.20:8765/pair?code=" in r.text
+
+
+async def test_report_sent_once_per_day(tg, writing, clock):
+    app, sink = tg
+    e = writing.start(writing.today()["offers"][0]["id"])
+    writing.save_draft(e["id"], "My essay text.", 0)
+    writing.submit(e["id"])
+    await app.nightly_report()          # 09:00 local: too early
+    assert sink.sent == []
+    clock.advance(hours=12)             # 21:00 local
+    await app.nightly_report()
+    await app.nightly_report()
+    assert len(sink.sent) == 1 and "写作日报" in sink.sent[0]
+
+
+async def test_no_report_on_a_day_without_writing(tg, clock):
+    app, sink = tg
+    clock.advance(hours=12)
+    await app.nightly_report()
+    assert sink.sent == []
+
+
+async def test_non_allowlisted_chat_ignored():
+    handled = []
+
+    async def handler(c):
+        handled.append(c)
+
+    bot = TelegramBot("t", frozenset({42}), client=None)  # type: ignore[arg-type]
+    await bot.process_update({"update_id": 1, "message": {"from": {"id": 7}, "chat": {"id": 7},
+                                                          "text": "/status"}}, handler)
+    assert handled == []
+
+
+def test_split_message_respects_limit():
+    parts = split_message("\n".join(["x" * 30] * 10), limit=100)
+    assert all(len(p) <= 100 for p in parts) and "".join(parts).count("x") == 300

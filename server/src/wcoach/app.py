@@ -33,11 +33,6 @@ class Parts:
     clock: Callable[[], datetime]
 
 
-class NullNotifier:
-    async def send(self, text: str, buttons=None) -> None:
-        log.info("[notify] %s", text.replace("\n", " | "))
-
-
 def build_parts(s: Settings, provider: Provider, notify, clock=utcnow) -> Parts:
     store = Store(s.data_dir / "wcoach.db")
     writing = WritingService(store, s.tz, default_quota=s.default_quota,
@@ -72,9 +67,17 @@ async def run(s: Settings, *, mock: bool = False) -> None:
     async with httpx.AsyncClient() as http:
         provider: Provider = (MockProvider(fallback=devmock.reply) if mock else
                               DeepSeekProvider(s.llm_api_key, s.llm.base_url, http))
-        from wcoach.notify import build_notifier  # local import: keeps app importable in tests
-        notifier, poll = build_notifier(s, http)
-        parts = build_parts(s, provider, notifier.send)
+        from wcoach.notify import build_notifier
+        holder: dict[str, Store] = {}
+        notifier, poll = build_notifier(
+            s, http, lambda: holder["store"].get_setting("tg_offset"),
+            lambda o: holder["store"].set_setting("tg_offset", o))
+
+        async def notify(text: str) -> None:
+            await notifier.send(text)
+
+        parts = build_parts(s, provider, notify)
+        holder["store"] = parts.store
         parts.writing.sync_topics(load_bank(s.topics_file))
         parts.flow.resume_pending()
         from wcoach.telegram_app import TelegramApp

@@ -3,6 +3,7 @@
 timezone: UTC                 # IANA name of the household's time zone, e.g. Australia/Brisbane
 host: 0.0.0.0
 port: 8765
+server_url: http://192.168.1.20:8765   # how the tablet reaches this server (pairing links)
 data_dir: data                # SQLite database and backups, relative to the repo root
 
 # Only these source IPs may use the writing app (give the tablet a fixed DHCP lease).
