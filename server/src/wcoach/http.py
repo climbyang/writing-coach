@@ -1,0 +1,164 @@
+"""LAN HTTP API and static client.
+
+Access control: source IP on the allowlist, then a paired device's bearer token. Errors
+are JSON {"error": code, ...}. Request bodies are size-limited and type-checked here;
+business rules live in the services.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from wcoach.auth import Auth
+from wcoach.writing import Conflict, NotFound, WritingError, WritingService
+
+log = logging.getLogger(__name__)
+MAX_BODY = 200_000
+
+PAIR_OK = """<!doctype html><meta charset="utf-8"><title>Paired</title>
+<script>localStorage.setItem("wc_token", %s); location.replace("/");</script>
+<p>Paired. Opening…</p>"""
+PAIR_FAIL = """<!doctype html><meta charset="utf-8"><title>Pairing failed</title>
+<p>This pairing link is invalid or has expired. Ask for a new one.</p>"""
+
+
+class BadRequest(Exception):
+    pass
+
+
+def error(status: int, code: str, **extra: Any) -> JSONResponse:
+    return JSONResponse({"error": code, **extra}, status_code=status)
+
+
+async def json_body(request: Request) -> dict:
+    raw = await request.body()
+    if len(raw) > MAX_BODY:
+        raise BadRequest("body too large")
+    try:
+        data = json.loads(raw or b"{}")
+    except ValueError as exc:
+        raise BadRequest("invalid json") from exc
+    if not isinstance(data, dict):
+        raise BadRequest("body must be an object")
+    return data
+
+
+def field(body: dict, key: str, kind: type) -> Any:
+    v = body.get(key)
+    if kind is int and (isinstance(v, bool) or not isinstance(v, int)):
+        raise BadRequest(f"{key} must be an integer")
+    if kind is str and not isinstance(v, str):
+        raise BadRequest(f"{key} must be a string")
+    return v
+
+
+Handler = Callable[[Request], Awaitable[Any]]
+
+
+def build_app(auth: Auth, writing: WritingService, *, web_dir: Path | None,
+              clock: Callable[[], datetime],
+              on_submitted: Callable[[int], None] = lambda _id: None,
+              extra_routes: list[Route] | None = None) -> Starlette:
+
+    def guard(handler: Handler) -> Callable[[Request], Awaitable[Response]]:
+        async def endpoint(request: Request) -> Response:
+            ip = request.client.host if request.client else ""
+            if not auth.ip_allowed(ip):
+                log.warning("denied ip %s %s", ip, request.url.path)
+                return error(403, "forbidden")
+            header = request.headers.get("authorization", "")
+            token = header[7:] if header.lower().startswith("bearer ") else ""
+            if not auth.token_ok(token):
+                return error(403, "forbidden")
+            try:
+                result = await handler(request)
+            except BadRequest as exc:
+                return error(422, "invalid", message=str(exc))
+            except Conflict as exc:
+                return error(409, "conflict", server_text=exc.server_text,
+                             server_rev=exc.server_rev)
+            except NotFound:
+                return error(404, "not_found")
+            except WritingError as exc:
+                return error(409 if exc.code in ("closed", "not_allowed") else 422,
+                             exc.code, message=str(exc))
+            if isinstance(result, Response):
+                return result
+            return JSONResponse(result)
+        return endpoint
+
+    def essay_id(request: Request) -> int:
+        try:
+            return int(request.path_params["essay_id"])
+        except (KeyError, ValueError) as exc:
+            raise BadRequest("bad essay id") from exc
+
+    async def pair(request: Request) -> Response:
+        ip = request.client.host if request.client else ""
+        if not auth.ip_allowed(ip):
+            return HTMLResponse(PAIR_FAIL, status_code=403)
+        token = auth.redeem(request.query_params.get("code", ""), clock())
+        if token is None:
+            return HTMLResponse(PAIR_FAIL, status_code=403)
+        return HTMLResponse(PAIR_OK % json.dumps(token))
+
+    async def today(request: Request) -> Any:
+        return writing.today()
+
+    async def start(request: Request) -> Any:
+        body = await json_body(request)
+        return public_essay(writing.start(field(body, "topic_id", str)))
+
+    async def get_essay(request: Request) -> Any:
+        return public_essay(writing.essay(essay_id(request)))
+
+    async def save_draft(request: Request) -> Any:
+        body = await json_body(request)
+        rev = writing.save_draft(essay_id(request), field(body, "text", str),
+                                 field(body, "rev", int))
+        return {"rev": rev}
+
+    async def minutes(request: Request) -> Any:
+        body = await json_body(request)
+        writing.record_minute(essay_id(request), str(body.get("phase", "draft")),
+                              field(body, "minute", int), field(body, "words", int),
+                              field(body, "paste_attempts", int),
+                              field(body, "paste_chars", int))
+        return {"ok": True}
+
+    async def submit(request: Request) -> Any:
+        eid = essay_id(request)
+        if writing.submit(eid, "manual"):
+            on_submitted(eid)
+        return JSONResponse({"status": writing.essay(eid)["status"]}, status_code=202)
+
+    routes = [
+        Route("/pair", pair),
+        Route("/api/today", guard(today)),
+        Route("/api/essays", guard(start), methods=["POST"]),
+        Route("/api/essays/{essay_id:int}", guard(get_essay)),
+        Route("/api/essays/{essay_id:int}/draft", guard(save_draft), methods=["PUT"]),
+        Route("/api/essays/{essay_id:int}/minutes", guard(minutes), methods=["POST"]),
+        Route("/api/essays/{essay_id:int}/submit", guard(submit), methods=["POST"]),
+    ]
+    for r in extra_routes or []:
+        routes.append(Route(r.path, guard(r.endpoint), methods=list(r.methods or ["GET"])))
+    if web_dir is not None and web_dir.is_dir():
+        routes.append(Mount("/", StaticFiles(directory=web_dir, html=True)))
+    return Starlette(routes=routes)
+
+
+def public_essay(e: dict) -> dict:
+    keys = ("id", "topic_id", "genre", "title", "prompt", "local_date", "timer_min",
+            "started_at", "deadline_at", "submitted_at", "submit_kind", "status",
+            "draft_text", "draft_rev", "revision_text", "revision_rev", "error")
+    return {k: e.get(k) for k in keys}
