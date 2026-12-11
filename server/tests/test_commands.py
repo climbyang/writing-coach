@@ -25,7 +25,7 @@ class Sink:
 @pytest.fixture
 def tg(store, writing, clock):
     s = replace(Settings(), timezone="Etc/GMT-10", report_time="20:30",
-                server_url="http://192.168.1.20:8765")
+                server_url="http://192.168.1.20:8780")
     guard = UsageGuard(store, 10, lambda: writing.local_date())
     flow = Flow(store, writing, MockProvider(), guard,
                 FlowConfig(5, {}, "m", "m"), Sink(), clock)
@@ -63,7 +63,7 @@ async def test_timer_and_assign(tg, writing):
 async def test_pair_link_uses_server_url(tg):
     app, _ = tg
     r = await app.handle(cmd("pair"))
-    assert "http://192.168.1.20:8765/pair?code=" in r.text
+    assert "http://192.168.1.20:8780/pair?code=" in r.text
 
 
 async def test_report_sent_once_per_day(tg, writing, clock):

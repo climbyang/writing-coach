@@ -1,9 +1,9 @@
 # Writing Coach runtime config.
 # Copy to config/settings.yaml and adjust. Secrets live in .env, not here.
-timezone: UTC                 # IANA name of the household's time zone, e.g. Australia/Brisbane
+timezone: UTC                 # IANA name of the household's time zone, e.g. Europe/London
 host: 0.0.0.0
-port: 8765
-server_url: http://192.168.1.20:8765   # how the tablet reaches this server (pairing links)
+port: 8780
+server_url: http://192.168.1.20:8780   # how the tablet reaches this server (pairing links)
 data_dir: data                # SQLite database and backups, relative to the repo root
 
 # Only these source IPs may use the writing app (give the tablet a fixed DHCP lease).

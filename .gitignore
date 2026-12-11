@@ -16,5 +16,6 @@ __pycache__/
 # Node / build output
 node_modules/
 dist/
+!web/dist/
 
 *.stackdump

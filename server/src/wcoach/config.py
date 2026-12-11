@@ -30,9 +30,9 @@ class LLMSettings:
 class Settings:
     timezone: str = "UTC"
     host: str = "0.0.0.0"
-    port: int = 8765
+    port: int = 8780
     # Address the tablet uses to reach this server, for pairing links.
-    server_url: str = "http://127.0.0.1:8765"
+    server_url: str = "http://127.0.0.1:8780"
     data_dir: Path = REPO_ROOT / "data"
     web_dir: Path = REPO_ROOT / "web" / "dist"
     topics_file: Path = REPO_ROOT / "server" / "topics" / "topics.yaml"
@@ -70,8 +70,8 @@ def load(root: Path = REPO_ROOT) -> Settings:
         s = Settings(
             timezone=str(raw.get("timezone", "UTC")),
             host=str(raw.get("host", "0.0.0.0")),
-            port=int(raw.get("port", 8765)),
-            server_url=str(raw.get("server_url", f"http://127.0.0.1:{raw.get('port', 8765)}")),
+            port=int(raw.get("port", 8780)),
+            server_url=str(raw.get("server_url", f"http://127.0.0.1:{raw.get('port', 8780)}")),
             data_dir=root / str(raw.get("data_dir", "data")),
             web_dir=root / "web" / "dist",
             topics_file=root / "server" / "topics" / "topics.yaml",

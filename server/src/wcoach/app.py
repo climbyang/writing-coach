@@ -11,6 +11,7 @@ import httpx
 import uvicorn
 
 from wcoach import devmock
+from wcoach.backup import backup_once
 from wcoach.auth import Auth
 from wcoach.config import Settings
 from wcoach.flow import Flow, FlowConfig
@@ -86,8 +87,12 @@ async def run(s: Settings, *, mock: bool = False) -> None:
             build_app(parts.auth, parts.writing, parts.flow, web_dir=s.web_dir,
                       clock=parts.clock),
             host=s.host, port=s.port, log_level="warning", proxy_headers=False))
+        def nightly_backup() -> None:
+            backup_once(parts.store, s.data_dir / "backups", parts.writing.local_date(),
+                        s.backup_keep_days)
+
         tasks = [asyncio.create_task(server.serve()),
-                 asyncio.create_task(background(parts, tg.jobs()))]
+                 asyncio.create_task(background(parts, [*tg.jobs(), nightly_backup]))]
         if poll is not None:
             tasks.append(asyncio.create_task(poll(tg.handle)))
         log.info("writing coach listening on %s:%s (%s)", s.host, s.port,
