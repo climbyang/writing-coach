@@ -155,7 +155,7 @@ class TelegramBot:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.warning("telegram poll error: %s (retry in %.0fs)", exc, backoff)
+                log.warning("telegram poll error: %s (retry in %.0fs)", type(exc).__name__, backoff)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 120.0)
 

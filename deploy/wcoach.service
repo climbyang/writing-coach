@@ -9,6 +9,8 @@ Type=simple
 WorkingDirectory=@SERVER_DIR@
 ExecStart=@UV@ run --frozen --no-dev wcoach run
 Restart=always
+# A normal stop (SIGTERM) is not a failure.
+SuccessExitStatus=143
 RestartSec=10
 Environment=PYTHONUNBUFFERED=1
 # The database and backups hold the child's writing: keep them private to this user.

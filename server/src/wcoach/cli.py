@@ -9,6 +9,13 @@ import sys
 from wcoach import config
 
 
+def setup_logging() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx logs every request URL at INFO, and Telegram URLs contain the bot token.
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="wcoach")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -17,7 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("pair-link", help="print a one-time pairing link for the tablet")
     args = parser.parse_args(argv)
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    setup_logging()
     try:
         s = config.load()
     except config.ConfigError as exc:

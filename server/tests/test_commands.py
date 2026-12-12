@@ -131,3 +131,10 @@ async def test_null_notifier_never_logs_text(caplog):
     caplog.set_level(logging.INFO)
     await NullNotifier().send("Ali wrote: my secret essay sentence")
     assert "secret" not in caplog.text and "Ali" not in caplog.text
+
+
+def test_request_urls_with_bot_token_are_not_logged():
+    import logging
+    from wcoach.cli import setup_logging
+    setup_logging()
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
