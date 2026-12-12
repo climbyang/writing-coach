@@ -167,5 +167,6 @@ class TelegramApp:
         if name == "pair":
             code = self.parts.auth.new_pair_code(self.parts.clock())
             url = f"{self.parts.settings.server_url.rstrip('/')}/pair?code={code}"
-            return Reply(f"在 iPad 的 Safari 里打开（10 分钟内有效，只能用一次）：\n{url}")
+            return Reply(f"配对码：{code}（10 分钟内有效，只能用一次）\n"
+                         f"在 iPad 主屏幕的写作 App 里输入这个码；或用 Safari 打开：\n{url}")
         return Reply("不认识这个命令。\n\n" + HELP)

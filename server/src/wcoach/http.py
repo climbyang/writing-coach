@@ -113,6 +113,20 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
             return HTMLResponse(PAIR_FAIL, status_code=403)
         return HTMLResponse(PAIR_OK % json.dumps(token))
 
+    async def pair_api(request: Request) -> Response:
+        # For the home-screen app, which has its own storage and cannot open the link.
+        ip = request.client.host if request.client else ""
+        if not auth.ip_allowed(ip):
+            return error(403, "forbidden")
+        try:
+            code = str((await json_body(request)).get("code", "")).strip()
+        except BadRequest:
+            return error(422, "invalid")
+        token = auth.redeem(code, clock())
+        if token is None:
+            return error(403, "bad_code")
+        return JSONResponse({"token": token})
+
     async def today(request: Request) -> Any:
         return writing.today()
 
@@ -205,6 +219,7 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
 
     routes = [
         Route("/pair", pair),
+        Route("/api/pair", pair_api, methods=["POST"]),
         Route("/api/today", guard(today)),
         Route("/api/essays", guard(start), methods=["POST"]),
         Route("/api/essays/{essay_id:int}", guard(get_essay)),

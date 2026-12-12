@@ -71,3 +71,6 @@ td, th { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: lef
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tr.up td { background: var(--good); }
 @media (max-width: 700px) { .conflict-pair { grid-template-columns: 1fr; } }
+
+.code-input { font-size: 32px; letter-spacing: 0.3em; width: 7.5em; text-align: center; padding: 10px; border: 1px solid #ccc; border-radius: 12px; }
+.center-row { justify-content: center; gap: 12px; align-items: center; }

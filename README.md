@@ -33,7 +33,7 @@ Nothing is hosted publicly: the service listens on the LAN, and only allowlisted
    - `telegram_chat_ids`
    - `redact_names`: real names replaced before any text goes to the model
 5. Run `bash deploy/deploy.sh` again. Run `sudo loginctl enable-linger $USER` once, so the service starts at boot.
-6. In Telegram send `/pair` and open the link on the tablet within 10 minutes. Optionally add the page to the home screen.
+6. In Telegram send `/pair`. Within 10 minutes, either open the link in the tablet's Safari or type the 6-digit code into the page. A home-screen web app keeps its own storage, separate from Safari, so pair it by typing the code inside the home-screen app.
 
 ### Tablet settings
 

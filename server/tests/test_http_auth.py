@@ -60,3 +60,34 @@ def test_bad_payload_422(setup):
     client, _, _ = setup
     assert client.post("/api/essays", json={"topic_id": 5}).status_code == 422
     assert client.post("/api/essays", content=b"not json").status_code == 422
+
+
+def test_pair_code_is_six_digits_and_works_from_home_screen_app(store, writing, clock):
+    auth = Auth(store, frozenset({"testclient"}))
+    client = TestClient(build_app(auth, writing, None, web_dir=None, clock=clock))
+    code = auth.new_pair_code(clock())
+    assert len(code) == 6 and code.isdigit()
+    assert client.post("/api/pair", json={"code": "000000" if code != "000000" else "111111"}).status_code == 403
+    r = client.post("/api/pair", json={"code": code})
+    assert r.status_code == 200
+    token = r.json()["token"]
+    assert client.get("/api/today", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    assert client.post("/api/pair", json={"code": code}).status_code == 403  # single use
+
+
+def test_pair_api_rejects_unknown_ip(store, writing, clock):
+    auth = Auth(store, frozenset({"10.0.0.9"}))
+    client = TestClient(build_app(auth, writing, None, web_dir=None, clock=clock))
+    code = auth.new_pair_code(clock())
+    assert client.post("/api/pair", json={"code": code}).status_code == 403
+
+
+def test_too_many_wrong_codes_void_outstanding_codes(store, clock):
+    auth = Auth(store, frozenset({"testclient"}))
+    code = auth.new_pair_code(clock())
+    wrong = [f"{i:06d}" for i in range(20) if f"{i:06d}" != code][:10]
+    for w in wrong:
+        assert auth.redeem(w, clock()) is None
+    assert auth.redeem(code, clock()) is None       # guessing burned the real code too
+    fresh = auth.new_pair_code(clock())
+    assert auth.redeem(fresh, clock()) is not None  # a new /pair starts over

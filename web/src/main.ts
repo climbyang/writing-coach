@@ -1,6 +1,6 @@
 // Writing Coach tablet client: one screen per stage, driven by GET /api/today.
 
-import { hasToken, safeApi } from "./api";
+import { setToken, hasToken, safeApi } from "./api";
 import { fmtClock, GENRE_LABEL, h, highlighted, mount } from "./dom";
 import { DraftState } from "./draft";
 import { makeEditor } from "./editor";
@@ -45,13 +45,42 @@ function message(title: string, body: string, action?: [string, () => void]): vo
     action ? h("button", { class: "btn", onclick: action[1] }, action[0]) : null));
 }
 
+// The home-screen app keeps its own storage, separate from Safari, and cannot open the
+// pairing link, so the 6-digit code from Telegram can also be typed in here.
+function setupView(): void {
+  const note = h("p", { class: "lead" }, "Ask a parent to send /pair to the bot in Telegram, then type the 6-digit code here.");
+  const input = h("input", {
+    class: "code-input", type: "text", inputmode: "numeric", autocomplete: "one-time-code",
+    maxlength: "6", placeholder: "123456",
+  }) as HTMLInputElement;
+  const btn = h("button", { class: "btn" }, "Connect") as HTMLButtonElement;
+  const go = async () => {
+    const code = input.value.replace(/\D/g, "");
+    if (code.length !== 6) return void (note.textContent = "The code has 6 digits.");
+    btn.disabled = true;
+    const r = await safeApi("POST", "/api/pair", { code });
+    btn.disabled = false;
+    if (r.ok && r.data?.token) {
+      setToken(r.data.token);
+      return void route();
+    }
+    note.textContent = r.status === 0
+      ? "Can't reach the writing coach. Check the Wi-Fi, then try again."
+      : "That code didn't work. It may have expired — ask for a new one.";
+  };
+  btn.onclick = go;
+  input.addEventListener("keydown", (ev) => { if ((ev as KeyboardEvent).key === "Enter") void go(); });
+  mount(h("main", { class: "center" }, h("h2", {}, "This iPad isn't set up yet"), note,
+    h("div", { class: "row center-row" }, input, btn)));
+  input.focus();
+}
+
 // ---- routing -------------------------------------------------------------------------
 
 async function route(): Promise<void> {
   reset();
   if (!hasToken()) {
-    message("This iPad isn't set up yet", "Ask a parent to send the pairing link from Telegram.");
-    return;
+    return setupView();
   }
   const r = await safeApi("GET", "/api/today");
   if (r.status === 0) {
@@ -59,8 +88,7 @@ async function route(): Promise<void> {
     return;
   }
   if (r.status === 403) {
-    message("This iPad isn't set up yet", "Ask a parent to send a new pairing link from Telegram.");
-    return;
+    return setupView();
   }
   const t = r.data;
   const pending = sessionStorage.getItem(SHOW_COMPARE);

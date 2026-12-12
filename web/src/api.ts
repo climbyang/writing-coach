@@ -8,6 +8,10 @@ export interface ApiResult<T = any> {
 
 const TOKEN_KEY = "wc_token";
 
+export function setToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token);
+}
+
 export function hasToken(): boolean {
   return !!localStorage.getItem(TOKEN_KEY);
 }
