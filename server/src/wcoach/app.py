@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import replace, dataclass
 from datetime import datetime
 from typing import Callable
 
@@ -70,6 +70,10 @@ async def run(s: Settings, *, mock: bool = False) -> None:
                               DeepSeekProvider(s.llm_api_key, s.llm.base_url, http))
         from wcoach.notify import build_notifier
         holder: dict[str, Store] = {}
+        if mock:
+            # A local test run must never poll the real bot: Telegram allows one poller per
+            # token, so it would steal the live server's updates.
+            s = replace(s, telegram_token="")
         notifier, poll = build_notifier(
             s, http, lambda: holder["store"].get_setting("tg_offset"),
             lambda o: holder["store"].set_setting("tg_offset", o))
