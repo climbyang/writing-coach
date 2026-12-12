@@ -1,13 +1,20 @@
-"""Manual check: run assessment + exercise openings + one attempt per exercise with the real
-model on local sample essays, printing what the child would see and the latency.
+"""Try the real model on your own sample essays before (or after) tuning the prompts.
 
 Usage: uv run python scripts/try_flow.py <samples.txt> [max_essays]
-Uses an in-memory database; nothing is kept.
+
+The samples file holds essays separated by header blocks between "====" lines. The first
+header line is the title; a header line naming the genre (narrative, persuasive or
+information) sets the genre. Headers containing "excerpt" are skipped.
+
+For each essay it runs assessment, prepares the exercises and sends one lazy answer per
+exercise (the original sentence copied back), printing what the child would see and how
+long each step took. It uses an in-memory database: nothing is stored.
 """
 from __future__ import annotations
 
 import asyncio
 import random
+import re
 import sys
 import time
 from datetime import date
@@ -22,8 +29,21 @@ from wcoach.schedule import Topic
 from wcoach.store import Store
 from wcoach.writing import WritingService
 
-sys.path.insert(0, str(Path(__file__).parent))
-from try_assess import parse  # noqa: E402
+GENRES = ("narrative", "persuasive", "information")
+
+
+def parse(path: Path) -> list[tuple[str, str, str]]:
+    blocks = re.split(r"^=+\s*$", path.read_text(encoding="utf-8"), flags=re.M)
+    essays = []
+    for header, body in zip(blocks[1::2], blocks[2::2]):
+        lines = [ln.strip() for ln in header.strip().splitlines() if ln.strip()]
+        if not lines or "excerpt" in header.lower():
+            continue
+        genre = next((g for g in GENRES if g in header.lower()), None)
+        text = body.strip()
+        if genre and len(text.split()) > 20:
+            essays.append((re.sub(r"^\d+\.\s*", "", lines[0]), genre, text))
+    return essays
 
 
 async def notify(text: str) -> None:
