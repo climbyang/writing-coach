@@ -259,8 +259,11 @@ async function writeView(id: number): Promise<void> {
       if (confirmBox.hidden) {
         submitBtn.disabled = true;
         // Save first: the server keeps this version to show what the check changed.
-        await editor.draft.flush();
-        await safeApi("POST", `/api/essays/${id}/self-check`);
+        const ok = await editor.draft.flush()
+          && (await safeApi("POST", `/api/essays/${id}/self-check`)).ok;
+        submitBtn.disabled = false;
+        checkNote.hidden = ok;
+        if (!ok) return;
         submitBtn.hidden = true;
         confirmBox.replaceChildren(selfCheck(checklist, () => void finish(false)));
         confirmBox.hidden = false;
@@ -276,6 +279,8 @@ async function writeView(id: number): Promise<void> {
     confirmBox.hidden = false;
   } }, checklist.length ? "I've finished — check it" : "Hand in") as HTMLButtonElement;
   const confirmBox = h("div", { class: "confirm", hidden: true });
+  const checkNote = h("p", { class: "status", hidden: true },
+    "Couldn't save just now. Your writing is safe on this iPad. Check the Wi-Fi, then press the button again.");
 
   mount(
     header(e.title, saveState, words, timer),
@@ -286,6 +291,7 @@ async function writeView(id: number): Promise<void> {
       checklist.length ? h("p", { class: "muted small" }, `🎯 Goals: ${checklist.map((c) => c.label).join(" · ")}. Leave about 5 minutes to check.`) : null,
       confirmBox,
       editor.el,
+      checkNote,
       h("div", { class: "row end" }, submitBtn)));
   editor.textarea.focus();
 }
