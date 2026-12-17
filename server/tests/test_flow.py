@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -107,6 +108,7 @@ async def test_reassess_request_omits_first_scores(env, writing):
     await flow.process(eid)
     for ex in flow.child_view(eid)["exercises"]:
         await give_up(flow, ex["id"])
+    flow.save_revision(eid, ESSAY + " They are fun too.", 0)
     flow.submit_revision(eid)
     provider.calls.clear()
     await flow.process(eid)
@@ -265,3 +267,47 @@ async def test_repeated_bad_reply_fails_and_logs_the_reason(env, writing, caplog
     assert writing.essay(eid)["status"] == "assess_failed"
     assert "reply hit the token limit" in caplog.text
     assert len(notes.sent) == 1
+
+
+def marked(genre: str, level: int, summary: str) -> dict:
+    reply = assessor_reply(ESSAY, genre)
+    for c in reply["criteria"]:
+        c["level"] = level
+    return {**reply, "summary": summary}
+
+
+async def test_three_markings_keep_the_median(env, writing):
+    flow, provider, _ = env
+    flow.cfg = replace(flow.cfg, assess_samples=3)
+    eid = submitted_essay(writing)
+    genre = writing.essay(eid)["genre"]
+    provider.queue(marked(genre, 0, "low"), marked(genre, 2, "high"), marked(genre, 1, "mid"))
+    await flow.process(eid)
+    a = flow.assessment(eid, "draft")
+    n = len(CRITERIA[genre])
+    assert a["total"]["score"] == n and a["samples"] == [0, n, 2 * n]
+    assert a["summary"] == "mid"
+    assert "samples" not in flow.child_view(eid)["draft"]
+
+
+async def test_one_failed_marking_does_not_block_the_child(env, writing):
+    flow, provider, notes = env
+    flow.cfg = replace(flow.cfg, assess_samples=3)
+    eid = submitted_essay(writing)
+    provider.queue(LLMError("timeout"))
+    await flow.process(eid)
+    assert writing.essay(eid)["status"] == "coaching" and notes.sent == []
+    assert len(flow.assessment(eid, "draft")["samples"]) == 2
+
+
+async def test_unchanged_revision_is_not_marked_again(env, writing):
+    flow, provider, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    for ex in flow.child_view(eid)["exercises"]:
+        await give_up(flow, ex["id"])
+    flow.submit_revision(eid)
+    provider.calls.clear()
+    await flow.process(eid)
+    assert provider.calls == [] and writing.essay(eid)["status"] == "done"
+    assert flow.assessment(eid, "revision") == flow.assessment(eid, "draft")

@@ -242,7 +242,7 @@ async function writeView(id: number): Promise<void> {
 
 function waitingView(mode: string): void {
   message(mode === "assessing" ? "Your teacher is reading your writing… 📖" : "Checking your improved writing… 🔍",
-    "This usually takes less than a minute.");
+    "This usually takes a minute or two.");
   later(4000, route);
 }
 

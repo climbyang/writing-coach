@@ -54,6 +54,11 @@ def bursts(minutes: list[dict]) -> list[tuple[int, int]]:
     return out
 
 
+def same_text(e: dict) -> bool:
+    """True when the handed-in revision has the same words as the draft."""
+    return (e.get("revision_text") or "").split() == (e.get("draft_text") or "").split()
+
+
 def _total(a: dict | None) -> str:
     t = a.get("total") if a else None
     return f"{t['score']}/{t['max_assessed']}" if t else "—"
@@ -76,6 +81,12 @@ def essay_block(s: EssaySummary) -> str:
         if s.revision:
             score += f" → 修改稿 {_total(s.revision)}"
         lines.append(score + "（系统估分，非官方成绩）")
+        samples = s.draft.get("samples") or []
+        if len(samples) > 1:
+            lines.append(f"初稿 {len(samples)} 次独立评分：{'、'.join(map(str, samples))}，逐项取中位数。"
+                         "相差两三分多半是评分波动。")
+        if s.revision and same_text(e):
+            lines.append("ℹ️ 修改稿与初稿相同，没有改动；两次分数若有不同，只是评分波动。")
         before = {c["id"]: c["level"] for c in s.draft["criteria"]}
         after = {c["id"]: c["level"] for c in s.revision["criteria"]} if s.revision else {}
         parts = []

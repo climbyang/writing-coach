@@ -14,9 +14,10 @@ from datetime import datetime
 from typing import Awaitable, Callable
 
 from wcoach import coach
-from wcoach.assess import AssessInvalid, build_request, validate
+from wcoach.assess import Assessment, AssessInvalid, build_request, consensus, validate
 from wcoach.llm import LLMBadReply, LLMError, Provider, UsageGuard
 from wcoach.redact import redact, restore_obj
+from wcoach.report import same_text
 from wcoach.rubric import CRITERIA
 from wcoach.store import Store
 from wcoach.writing import (MAX_CHARS, Closed, Conflict, NotAllowed, NotFound, WritingError,
@@ -43,6 +44,7 @@ class FlowConfig:
     coach_model: str
     assess_timeout_s: float = 180.0
     coach_timeout_s: float = 30.0
+    assess_samples: int = 1
 
 
 class Flow:
@@ -106,6 +108,9 @@ class Flow:
         else:
             return
         try:
+            if version == "revision" and self._reuse_unchanged(e):
+                self._set_status(essay_id, ok_status, None)
+                return
             assessment = await self._assess(e, text)
             with self.store.tx() as db:
                 db.execute(
@@ -145,7 +150,33 @@ class Flow:
             await self.notify(f"⚠️ 作文 #{essay_id}《{e['title']}》AI 点评失败：{reason}。"
                               "孩子的作文已保存，可在 iPad 上点“重试”。")
 
-    async def _assess(self, e: dict, text: str):
+    def _reuse_unchanged(self, e: dict) -> bool:
+        """Marking the same text twice only measures the marker's noise, so a revision
+        identical to the draft keeps the draft's assessment."""
+        if not same_text(e):
+            return False
+        return self.store.exec(
+            "INSERT INTO assessments(essay_id, version, model, prompt_version, "
+            "rubric_version, result_json, score, max_assessed, max_full, created_at) "
+            "SELECT essay_id, 'revision', model, prompt_version, rubric_version, "
+            "result_json, score, max_assessed, max_full, ? FROM assessments "
+            "WHERE essay_id = ? AND version = 'draft' ON CONFLICT(essay_id, version) "
+            "DO NOTHING", (iso(self.clock()), e["id"])).rowcount > 0
+
+    async def _assess(self, e: dict, text: str) -> Assessment:
+        n = self.cfg.assess_samples
+        results = await asyncio.gather(*(self._assess_once(e, text) for _ in range(n)),
+                                       return_exceptions=True)
+        runs = [r for r in results if isinstance(r, Assessment)]
+        errors = [r for r in results if isinstance(r, BaseException)]
+        if not runs:
+            raise errors[0]
+        if errors:  # fewer markers is better than making the child wait for a retry
+            log.warning("essay %s: %s of %s markings failed (%s)", e["id"], len(errors), n,
+                        type(errors[0]).__name__)
+        return consensus(runs)
+
+    async def _assess_once(self, e: dict, text: str) -> Assessment:
         system, user = build_request(e["genre"], self.cfg.year_target, e["title"],
                                      e["prompt"], text)
         last: Exception | None = None
@@ -370,6 +401,7 @@ class Flow:
             a = self.assessment(essay_id, version)
             if a:
                 a.pop("parent_summary", None)
+                a.pop("samples", None)
             out[version] = a
         out["exercises"] = [self.exercise_view(r["id"]) for r in self.store.all(
             "SELECT id FROM exercises WHERE essay_id = ? ORDER BY seq", (essay_id,))]

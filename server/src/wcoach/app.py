@@ -43,7 +43,8 @@ def build_parts(s: Settings, provider: Provider, notify, clock=utcnow) -> Parts:
     cfg = FlowConfig(year_target=s.year_target, redact_names=s.redact_names,
                      assess_model=s.llm.assess_model, coach_model=s.llm.coach_model,
                      assess_timeout_s=s.llm.assess_timeout_s,
-                     coach_timeout_s=s.llm.coach_timeout_s)
+                     coach_timeout_s=s.llm.coach_timeout_s,
+                     assess_samples=max(1, s.llm.assess_samples))
     flow = Flow(store, writing, provider, guard, cfg, notify, clock)
     return Parts(s, store, writing, Auth(store, s.ipad_ips), flow, clock)
 

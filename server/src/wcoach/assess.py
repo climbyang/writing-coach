@@ -8,8 +8,9 @@ raises AssessInvalid so the caller can retry once.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from statistics import median_low
 
 from wcoach.rubric import CRITERIA, RUBRIC_VERSION, Genre, Total, total
 
@@ -72,6 +73,7 @@ class Assessment:
     total: Total | None
     rubric_version: str = RUBRIC_VERSION
     prompt_version: str = ASSESSOR_PROMPT_VERSION
+    samples: list[int] = field(default_factory=list)  # each marker's own total
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -238,3 +240,29 @@ def validate(raw: dict, genre: Genre, essay: str) -> Assessment:
         parent_summary=_str(raw.get("parent_summary"), 1200), invalid=invalid,
         total=total(genre, levels),
     )
+
+
+# ---- several markers --------------------------------------------------------------------
+
+def consensus(runs: list[Assessment]) -> Assessment:
+    """Combine independent assessments of one text into a steadier one.
+
+    Each criterion takes its median level, with the reason and evidence of a run that gave
+    that level. Comments and priorities come whole from the run with the middle total, so
+    the child never reads a patchwork of different opinions."""
+    def share(a: Assessment) -> float:
+        return a.total.score / a.total.max_assessed if a.total else 0.0
+
+    scored = sorted((r for r in runs if r.total), key=share)
+    base = scored[(len(scored) - 1) // 2] if scored else runs[0]
+    criteria: list[CriterionResult] = []
+    for i, own in enumerate(base.criteria):
+        rated = [r.criteria[i] for r in runs if r.criteria[i].level is not None]
+        if rated:
+            level = median_low([c.level for c in rated])
+            if own.level != level:
+                own = next(c for c in rated if c.level == level)
+        criteria.append(own)
+    return replace(base, criteria=criteria,
+                   total=total(base.genre, {c.id: c.level for c in criteria}),
+                   samples=[r.total.score for r in scored])

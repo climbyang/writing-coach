@@ -32,4 +32,5 @@ llm:
   base_url: https://api.deepseek.com
   assess_model: deepseek-v4-flash
   coach_model: deepseek-v4-flash
+  assess_samples: 3           # independent markings per essay; the median is kept
   daily_cap: 200

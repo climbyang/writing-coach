@@ -22,6 +22,7 @@ class LLMSettings:
     assess_model: str = "deepseek-v4-flash"
     coach_model: str = "deepseek-v4-flash"
     daily_cap: int = 200
+    assess_samples: int = 3  # independent markings per essay; the median is kept
     assess_timeout_s: float = 180.0
     coach_timeout_s: float = 30.0
 

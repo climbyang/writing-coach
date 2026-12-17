@@ -50,3 +50,11 @@ def test_unfinished_essay_report():
     e = {**ESSAY, "status": "coaching", "submitted_at": None, "submit_kind": None}
     text = daily("d", [summary(essay=e, revision=None)], "")
     assert "订正练习中" in text and "未交卷" in text and "→ 修改稿" not in text
+
+
+def test_report_shows_markings_and_unchanged_revision():
+    e = {**ESSAY, "revision_text": "one two  three four"}
+    text = daily("d", [summary(essay=e, draft={**assessment(2), "samples": [1, 2, 4]})], "")
+    assert "初稿 3 次独立评分：1、2、4" in text
+    assert "修改稿与初稿相同" in text
+    assert "修改稿与初稿相同" not in daily("d", [summary()], "")
