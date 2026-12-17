@@ -1,6 +1,6 @@
 # Writing Coach
 
-**A self-hosted English writing tutor for one family.** A child writes on a tablet under test conditions. A language model marks the piece against the ten NAPLAN writing criteria, then coaches the child through two or three short exercises, one skill at a time. The child rewrites the whole piece, and a parent gets a nightly report on Telegram.
+**A self-hosted English writing tutor for one family.** A child writes on a tablet under test conditions. A language model marks the piece against the ten NAPLAN writing criteria, then has the child correct their own text in place, one skill at a time. It remembers the mistakes that keep coming back, turns them into a short personal checklist, and drops one only after three pieces in a row without it. A parent gets a nightly report on Telegram.
 
 It runs on a computer you already own, on your home network. There are no accounts, no subscription, and no cloud database holding your child's writing.
 
@@ -9,8 +9,8 @@ It runs on a computer you already own, on your home network. There are no accoun
 | Pick a topic | Write against the clock | Feedback that quotes the child |
 |---|---|---|
 | ![Topic offers](docs/images/offers.png) | ![Timed writing](docs/images/writing.png) | ![Feedback](docs/images/feedback.png) |
-| **Thinking exercise: starter, no answer** | **Rule exercise: fix shown, then apply it** | **Rewrite and compare** |
-| ![Thinking exercise](docs/images/exercise-thinking.png) | ![Rule exercise](docs/images/exercise-rule.png) | ![Before and after](docs/images/compare.png) |
+| **Thinking exercise: starter, no answer** | **Rule exercise: find it in your own writing** | **Check against your own goals before handing in** |
+| ![Thinking exercise](docs/images/exercise-thinking.png) | ![Rule exercise](docs/images/exercise-rule.png) | ![Self-check](docs/images/self-check.png) |
 
 *Screenshots use an invented essay and real model output.*
 
@@ -20,7 +20,7 @@ Most writing-feedback products are built for schools or for millions of users. T
 
 ### It costs almost nothing
 
-- **No subscription.** You pay the model provider per use. One complete session costs about 11 model calls and roughly 13,000 input and 11,000 output tokens. That covers marking, three exercises, the child's answers, and re-marking the rewrite. At DeepSeek V4 Flash list prices (December 2026) that is **about 1 to 2 US cents per essay**. Five essays a week comes to well under a dollar a month.
+- **No subscription.** You pay the model provider per use. One complete session makes about 20 model calls and uses roughly 35,000 input and 40,000 output tokens. That covers three markings, five error scans, three exercises, the child's answers, and re-marking the corrected piece. At DeepSeek Flash list prices (December 2026) that is **about 3 US cents per essay**, or 6 in DeepSeek's weekday peak hours. Five essays a week comes to about a dollar a month.
 - **No hosting bill.** It runs as a small background service on any always-on Linux machine: an old laptop, a mini PC or a home server. It uses about 40 MB of memory.
 - **No app store.** The tablet uses a web page, which can be added to the home screen.
 
@@ -36,7 +36,7 @@ Most writing-feedback products are built for schools or for millions of users. T
 ### Feedback you can trust
 
 - **Every rating must quote the child.** For each criterion the model must copy the child's own words, mistakes included. The server checks each quote against the essay. A rating whose evidence cannot be found is dropped and marked "could not assess", never shown as if it were real.
-- **The server adds up the score,** not the model. If too little could be assessed, no total is shown.
+- **Three markings, one score.** Each piece is marked three times and each criterion takes the median, because a single marking of the same text can move by several points. The server adds up the score, not the model. If too little could be assessed, no total is shown.
 - **It never writes the essay for the child.** Exercises give a sentence starter, a question, a clue, or an example about a different topic. They never give a finished sentence to copy in.
 - **No "AI-detection" scores.** Writing-process data (words per minute, paste attempts) is shown to the parent as a gentle hint, never as an accusation.
 
@@ -44,13 +44,19 @@ Most writing-feedback products are built for schools or for millions of users. T
 
 - **Fixed timer.** The default is 42 minutes, as in NAPLAN Year 5. 30 and 15 minute presets are included. The deadline is kept by the server: when time runs out, the last saved copy is handed in.
 - **No paste, no autocorrect, no spellcheck** in the writing box.
+- **Fewer mistakes, not more red ink.** Mechanical errors are sorted into ten fixed habits (spelling, sentence boundaries, verb agreement and so on), so they can be followed from piece to piece:
+  - a habit seen in two of the last three pieces goes on the child's checklist, at most three at a time;
+  - the child sees the goals before writing, and checks against them before handing in;
+  - three pieces in a row without it, and it comes off. Only first drafts count, because getting an exercise right is not the same as knowing it.
 - **The child picks the topic, the plan picks the genre.** You set how many narrative, persuasive and information pieces to write each week. Each day the child chooses from three topics, drawn only from genres still due.
 
 ### The parent stays in the loop
 
 A Telegram bot sends a nightly report for each piece. It covers:
 
-- score before and after the rewrite, criterion by criterion;
+- each habit on the checklist: how many last time, how many this time;
+- what the self-check before handing in changed;
+- score before and after correcting, criterion by criterion;
 - a short summary;
 - each exercise, with the child's original sentence and their final answer;
 - how long the piece took, and a note if words appeared unusually fast.
@@ -59,14 +65,14 @@ The parent sets the plan from the same chat and can read any essay in full on re
 
 ## How a session goes
 
-1. **Choose.** The child picks one of three topics.
-2. **Write.** The timer runs. Drafts save every few seconds, so a refresh or a flat battery loses nothing.
-3. **Feedback.** About 20 seconds after handing in, the child sees two strengths (quoted), a practice score and two or three things to work on.
-4. **Exercises.** One skill at a time:
-   - Rule-based errors (spelling, agreement, punctuation) show the fix first, then ask the child to apply the rule somewhere else.
+1. **Choose.** The child picks one of three topics and sees their goals for this piece.
+2. **Write.** The timer runs. Drafts save every few seconds, so a refresh or a flat battery loses nothing. Before handing in, the child spends at least a minute checking against their goals.
+3. **Feedback.** Within about a minute of handing in, the child sees two strengths (quoted), a practice score and two or three things to work on.
+4. **Corrections.** One skill at a time, in the child's own text. Accepted changes go straight into the improved version:
+   - Rule-based errors (spelling, agreement, punctuation) show the rule on an unrelated sentence and say how many slips are in the passage, not where. Hints narrow it down but never give the answer.
    - Thinking skills (explaining why, detail, structure, word choice) give a starter and up to three hints, ending with an example about a different topic.
    - Skip is offered only after several tries.
-5. **Rewrite.** The child improves the whole piece. It is marked again and shown side by side with the first draft.
+5. **Last read.** The child reads the corrected piece once and can keep hunting for what is left. It is marked again and compared with the first draft, which is never changed.
 
 The whole session takes about an hour. Only the first part is timed.
 
@@ -75,7 +81,7 @@ The whole session takes about an hour. Only the first part is timed.
 You need:
 
 - an always-on Linux machine with [uv](https://docs.astral.sh/uv/);
-- a [DeepSeek API key](https://platform.deepseek.com/) (any OpenAI-compatible endpoint should work, but only DeepSeek is tested);
+- a [DeepSeek API key](https://platform.deepseek.com/) (any OpenAI-compatible endpoint should work through plain JSON mode, but only DeepSeek is tested; there, replies use strict tool calls);
 - a Telegram account;
 - a tablet with a browser.
 
@@ -108,11 +114,13 @@ To update later, push to the server's checkout and run `bash deploy/deploy.sh`. 
 | `/assign persuasive Title \| guiding questions` | Set the next topic yourself |
 | `/essay today` | Full text of the day's draft and rewrite |
 | `/report` | Today's report now |
+| `/habits` | The checklist, and each habit's count over recent pieces |
 | `/pair` | One-time pairing code and link for the tablet |
 
 ## Making it yours
 
 - **Topics** live in `server/topics/topics.yaml`. `server/scripts/gen_topics.py` drafts more for you to review.
+- **Habits** (their names, rules, examples and when one counts as learned) are in `server/src/wcoach/habits.py`.
 - **Prompts** live in `server/src/wcoach/prompts/`. Try changes on your own sample essays with `server/scripts/try_flow.py`, which prints what the child would see and stores nothing.
 - **Rubric** maximums and the minimum assessable share are in `server/src/wcoach/rubric.py`.
 - **Language.** The child's pages are in English. The parent's reports and bot replies are currently in Simplified Chinese. The strings are in `report.py` and `telegram_app.py`, and the parent summary language is set in the assessor prompt.
@@ -129,6 +137,8 @@ Tests cover the parts where a mistake would mislead a child or a parent:
 
 - scoring;
 - quote validation;
+- finding, choosing and tracking errors;
+- writing corrections back into the text;
 - weekly scheduling;
 - the timer and hand-in;
 - save conflicts;
