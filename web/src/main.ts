@@ -2,7 +2,7 @@
 
 import { setToken, hasToken, safeApi } from "./api";
 import { fmtClock, GENRE_LABEL, h, highlighted, mount } from "./dom";
-import { DraftState } from "./draft";
+import { blockPaste, DraftState } from "./draft";
 import { makeEditor } from "./editor";
 
 let cleanups: Array<() => void> = [];
@@ -127,20 +127,58 @@ function offersView(t: any): void {
     h("div", { class: "genre" }, GENRE_LABEL[o.genre]),
     h("h3", {}, o.title),
     h("p", { class: "prompt" }, o.prompt),
-    h("button", { class: "btn", onclick: () => confirmStart(o, t.timer_min) },
+    h("button", { class: "btn", onclick: () => confirmStart(o, t.timer_min, o.checklist ?? []) },
       `Choose this one`)));
   mount(header("Today's writing"),
     h("main", {},
       weekChips(t.week),
-      h("p", { class: "lead" }, `Pick one topic. You'll have ${t.timer_min} minutes, just like a real test. No hints while you write — show what you can do! 🌟`),
+      h("p", { class: "lead" }, `Pick one topic. You'll have ${t.timer_min} minutes, just like a real test. Show what you can do! 🌟`),
       h("div", { class: "cards" }, ...cards)));
 }
 
-function confirmStart(o: any, minutes: number): void {
+// ---- personal checklist --------------------------------------------------------------
+
+function checkText(c: any): string {
+  return c.words.length ? `${c.check} Words to watch: ${c.words.join(", ")}.` : c.check;
+}
+
+function goalsCard(checklist: any[]): HTMLElement | null {
+  if (!checklist.length) return null;
+  return h("div", { class: "card goals" }, h("h3", {}, "Your goals this time 🎯"),
+    ...checklist.map((c: any) => h("p", {}, h("strong", {}, c.label), ` — ${checkText(c)}`,
+      c.streak ? h("span", { class: "chip done" }, `${c.streak} of ${c.need} in a row ⭐`) : null)),
+    h("p", { class: "muted small" }, `Keep a goal for ${checklist[0].need} pieces in a row and it comes off your list.`));
+}
+
+// Reading back takes time, so handing in opens only after this long.
+const CHECK_SECONDS = 60;
+
+function selfCheck(checklist: any[], onHandIn: () => void): HTMLElement {
+  const boxes = checklist.map(() => h("input", { type: "checkbox" }) as HTMLInputElement);
+  const btn = h("button", { class: "btn", disabled: true, onclick: onHandIn }, "Hand in") as HTMLButtonElement;
+  const opened = Date.now();
+  const refresh = () => {
+    const wait = Math.ceil(CHECK_SECONDS - (Date.now() - opened) / 1000);
+    btn.disabled = wait > 0 || !boxes.every((b) => b.checked);
+    btn.textContent = wait > 0 ? `Hand in (opens in ${wait} s)` : "Hand in";
+  };
+  boxes.forEach((b) => b.addEventListener("change", refresh));
+  every(500, refresh);
+  refresh();
+  return h("div", { class: "self-check" },
+    h("h3", {}, "Check your writing first 🔍"),
+    h("p", {}, "Read it again from the start. Fix what you find in your writing, then tick each one."),
+    ...checklist.map((c: any, i: number) => h("label", { class: "check-item" }, boxes[i],
+      h("span", {}, h("strong", {}, c.label), ` — ${checkText(c)}`))),
+    h("div", { class: "row" }, btn));
+}
+
+function confirmStart(o: any, minutes: number, checklist: any[]): void {
   mount(h("main", { class: "center" },
     h("div", { class: "genre" }, GENRE_LABEL[o.genre]),
     h("h2", {}, o.title),
     h("p", { class: "prompt big" }, o.prompt),
+    goalsCard(checklist) ?? "",
     h("p", { class: "lead" }, `The timer starts when you press Start and keeps going even if the iPad goes to sleep. You have ${minutes} minutes.`),
     h("div", { class: "row" },
       h("button", { class: "btn secondary", onclick: route }, "Back"),
@@ -215,7 +253,20 @@ async function writeView(id: number): Promise<void> {
   tick();
   every(500, tick);
 
-  const submitBtn = h("button", { class: "btn", onclick: () => {
+  const checklist = (v.checklist ?? []) as any[];
+  const submitBtn = h("button", { class: "btn", onclick: async () => {
+    if (checklist.length) {
+      if (confirmBox.hidden) {
+        submitBtn.disabled = true;
+        // Save first: the server keeps this version to show what the check changed.
+        await editor.draft.flush();
+        await safeApi("POST", `/api/essays/${id}/self-check`);
+        submitBtn.hidden = true;
+        confirmBox.replaceChildren(selfCheck(checklist, () => void finish(false)));
+        confirmBox.hidden = false;
+      }
+      return confirmBox.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
     const n = editor.textarea.value.trim().split(/\s+/).filter(Boolean).length;
     confirmBox.replaceChildren(
       h("p", {}, `Hand in now with ${n} words? You can't change it after this — but you'll get to improve it with your teacher next.`),
@@ -223,7 +274,7 @@ async function writeView(id: number): Promise<void> {
         h("button", { class: "btn secondary", onclick: () => (confirmBox.hidden = true) }, "Keep writing"),
         h("button", { class: "btn", onclick: () => void finish(false) }, "Hand in")));
     confirmBox.hidden = false;
-  } }, "Hand in");
+  } }, checklist.length ? "I've finished — check it" : "Hand in") as HTMLButtonElement;
   const confirmBox = h("div", { class: "confirm", hidden: true });
 
   mount(
@@ -232,8 +283,9 @@ async function writeView(id: number): Promise<void> {
       h("details", { class: "task", open: true },
         h("summary", {}, `${GENRE_LABEL[e.genre]} · the task`),
         h("p", { class: "prompt" }, e.prompt)),
-      editor.el,
+      checklist.length ? h("p", { class: "muted small" }, `🎯 Goals: ${checklist.map((c) => c.label).join(" · ")}. Leave about 5 minutes to check.`) : null,
       confirmBox,
+      editor.el,
       h("div", { class: "row end" }, submitBtn)));
   editor.textarea.focus();
 }
@@ -267,17 +319,17 @@ function scoreBlock(a: any): HTMLElement {
     h("table", {}, ...rows));
 }
 
-function feedbackBlock(v: any): HTMLElement {
+function feedbackBlock(v: any, current: any): HTMLElement {
   const a = v.draft;
-  const text: string = v.essay.draft_text;
-  const spans: Array<[number, number]> = a.priorities.map((p: any) => [p.start, p.end]);
+  const text: string = v.essay.revision_text ?? v.essay.draft_text;
+  const spans: Array<[number, number]> = current.span[0] === null ? [] : [current.span];
   return h("section", { class: "feedback" },
     h("p", { class: "lead" }, a.summary),
     h("div", { class: "card good" }, h("h3", {}, "What you did well 🌟"),
       ...a.strengths.map((s: any) => h("p", {}, h("q", {}, s.quote), " — ", s.comment))),
     a.fact_flags.length ? h("div", { class: "card facts" }, h("h3", {}, "Let's check these facts 🔎"),
       ...a.fact_flags.map((f: any) => h("p", {}, h("q", {}, f.quote), " — ", f.comment))) : null,
-    h("details", {}, h("summary", {}, "Show my writing"), highlighted(text, spans)),
+    h("details", {}, h("summary", {}, "Show my whole piece"), highlighted(text, spans)),
     scoreBlock(a));
 }
 
@@ -290,8 +342,23 @@ async function coachView(id: number): Promise<void> {
   const ex = current.ready ? current : await openExercise(current.id);
   if (!ex) return;
   const done = exercises.filter((x) => x.status === "done" || x.status === "skipped").length;
-  mount(header(v.essay.title, h("span", { class: "muted" }, `Exercise ${done + 1} of ${exercises.length}`)),
-    h("main", { class: "coach" }, feedbackBlock(v), exerciseCard(ex, () => coachView(id))));
+  const card = exerciseCard(ex, () => void coachView(id));
+  // The overall feedback is read once, at the start; after that the exercise comes first.
+  const started = done > 0 || ex.attempts > 0 || ex.hint_level > 0;
+  mount(header(v.essay.title, h("span", { class: "muted" }, `Fix ${done + 1} of ${exercises.length}`)),
+    h("main", { class: "coach" }, ...(started
+      ? [card, h("details", {}, h("summary", {}, "Show my feedback again"), feedbackBlock(v, ex))]
+      : [feedbackBlock(v, ex), card])));
+}
+
+/** Praise for a finished exercise, shown until the child moves on. */
+function doneCard(ex: any, next: () => void): void {
+  const last = ex.history[ex.history.length - 1];
+  mount(h("main", { class: "center" }, h("h2", {}, "Fixed! ✅"),
+    h("p", { class: "lead" }, last.feedback),
+    last.next_prompt ? h("p", { class: "nudge" }, last.next_prompt) : null as any,
+    h("p", { class: "muted" }, "Your change is now in your piece."),
+    h("button", { class: "btn", onclick: next }, "Next")));
 }
 
 async function openExercise(exId: number): Promise<any | null> {
@@ -304,17 +371,36 @@ async function openExercise(exId: number): Promise<any | null> {
   return r.data;
 }
 
+const REFUSED: Record<string, string> = {
+  unchanged: "You haven't changed anything yet. Find a place to fix, or press More help.",
+  lost_text: "Some of your writing is missing. Keep this whole part in the box and change only what needs fixing.",
+};
+
 function exerciseCard(ex: any, refresh: () => void): HTMLElement {
   const s = ex.shown;
-  const input = h("textarea", { class: "attempt-box", rows: 3, spellcheck: false,
-    "aria-label": "Your answer" }) as HTMLTextAreaElement;
+  const last = ex.history[ex.history.length - 1];
+  const input = h("textarea", { class: "attempt-box passage-box", spellcheck: false,
+    "aria-label": "Your writing" }) as HTMLTextAreaElement;
   input.setAttribute("autocorrect", "off");
   input.setAttribute("autocapitalize", "off");
-  const last = ex.history[ex.history.length - 1];
-  input.value = last && last.verdict !== "correct" ? last.text : (s.starter || "");
+  input.setAttribute("spellcheck", "false");
+  // An accepted or half-right change is already in the passage; a rejected one is not.
+  // Typing survives "More help" and a refresh.
+  const key = `wc:ex:${ex.id}:${ex.attempts}`;
+  input.value = sessionStorage.getItem(key) ?? (last?.verdict === "try_again" ? last.text : ex.passage);
+  const grow = () => {
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight + 4}px`;
+  };
+  input.addEventListener("input", () => {
+    sessionStorage.setItem(key, input.value);
+    grow();
+  });
+  requestAnimationFrame(grow);
   const status = h("p", { class: "status" }, "");
-  const pasteStats = { attempts: 0, chars: 0 };
-  input.addEventListener("paste", (e) => { e.preventDefault(); pasteStats.attempts++; });
+  blockPaste(input, { attempts: 0, chars: 0 }, () => {
+    status.textContent = "Pasting is turned off. Type your own words — you've got this! ✏️";
+  });
 
   const check = async (btn: HTMLButtonElement) => {
     const text = input.value.trim();
@@ -323,10 +409,13 @@ function exerciseCard(ex: any, refresh: () => void): HTMLElement {
     status.textContent = "Your teacher is checking… ⏳";
     const r = await safeApi("POST", `/api/exercises/${ex.id}/attempt`, { text, n: ex.attempts + 1 });
     btn.disabled = false;
-    if (r.ok) return refresh();
-    status.textContent = r.status === 503 || r.status === 0
+    if (r.ok) {
+      sessionStorage.removeItem(key);
+      return r.data.status === "done" ? doneCard(r.data, refresh) : refresh();
+    }
+    status.textContent = REFUSED[r.data?.error] ?? (r.status === 503 || r.status === 0
       ? "Your teacher didn't answer. Your answer is still here — try Check again."
-      : r.status === 409 ? "That was already checked." : "Something went wrong. Try again.";
+      : r.status === 409 ? "That was already checked." : "Something went wrong. Try again.");
     if (r.status === 409) refresh();
   };
   const post = async (what: "hint" | "skip") => {
@@ -334,34 +423,38 @@ function exerciseCard(ex: any, refresh: () => void): HTMLElement {
     refresh();
   };
 
-  const history = ex.history.map((a: any) => h("div", { class: `attempt ${a.verdict}` },
-    h("p", { class: "mine" }, a.text),
-    h("p", {}, a.feedback),
-    a.next_prompt ? h("p", { class: "nudge" }, a.next_prompt) : null));
-
   return h("section", { class: "card exercise" },
+    s.label ? h("h3", {}, `Fix: ${s.label}`) : null,
     h("p", {}, s.intro),
-    h("p", { class: "quote" }, h("span", { class: "muted" }, "You wrote: "), h("q", {}, ex.quote)),
-    s.example && ex.kind === "mechanical" ? h("p", { class: "example" }, "✅ ", s.example) : null,
+    s.wrong ? h("p", { class: "example" }, "✗ ", s.wrong, h("br"), "✓ ", s.right) : null,
     h("p", { class: "task-line" }, "🎯 ", s.task),
+    s.starter ? h("p", { class: "hint" }, "You could start with: ", h("q", {}, s.starter)) : null,
     ...s.hints.map((t: string, i: number) => h("p", { class: "hint" }, `Hint ${i + 1}: `, t)),
-    s.example && ex.kind === "thinking" ? h("p", { class: "example" }, "Here's a similar example (about something else): ", s.example) : null,
-    ...history,
+    s.example ? h("p", { class: "example" }, "Here's a similar example (about something else): ", s.example) : null,
+    last ? h("div", { class: `attempt ${last.verdict}` }, h("p", {}, last.feedback),
+      last.next_prompt ? h("p", { class: "nudge" }, last.next_prompt) : null) : null,
+    h("p", { class: "editor-label" }, "Your writing — change it right here:"),
     input,
     status,
     h("div", { class: "row" },
       ex.hint_level < 3 ? h("button", { class: "btn secondary", onclick: () => post("hint") }, "More help") : null,
+      h("button", { class: "btn secondary", onclick: () => {
+        input.value = ex.passage;
+        sessionStorage.removeItem(key);
+        status.textContent = "";
+        grow();
+      } }, "Undo my changes"),
       ex.status === "offer_skip" ? h("button", { class: "btn secondary", onclick: () => post("skip") }, "Skip for now") : null,
       h("button", { class: "btn", onclick: (e: Event) => check(e.target as HTMLButtonElement) }, "Check my answer")));
 }
 
-// ---- rewrite -------------------------------------------------------------------------
+// ---- final read-through -------------------------------------------------------------------------
 
 async function reviseView(id: number): Promise<void> {
   const v = await loadEssay(id);
   if (!v) return;
   const e = v.essay;
-  const goals = (v.exercises as any[]).map((x) => h("li", {}, x.quote ? `${x.skill.replace(/_/g, " ")} — “${x.quote}”` : x.skill));
+  const left = (v.left ?? []) as any[];
   const words = h("span", { class: "words" }, "");
   const saveState = h("span", { class: "save" }, SAVE_LABEL.saved);
   const editor = makeEditor({
@@ -387,15 +480,16 @@ async function reviseView(id: number): Promise<void> {
     sessionStorage.setItem(SHOW_COMPARE, String(id));
     route();
   };
-  mount(header(`Improve: ${e.title}`, saveState, words),
+  mount(header(`Last read: ${e.title}`, saveState, words),
     h("main", { class: "write" },
-      h("p", { class: "lead" }, "Now make your whole piece better. Use what you just practised — fix the same kinds of things everywhere, not just in one sentence. Take your time. ⏳"),
-      h("div", { class: "card" }, h("h3", {}, "What to work on"), h("ul", {}, ...goals)),
+      h("p", { class: "lead" }, "Your fixes are already in. Read your piece once from start to end, and change anything you can make better. ✏️"),
+      left.length ? h("div", { class: "card goals" }, h("h3", {}, "Can you find any more? 🔎"),
+        h("p", {}, "Still hiding: ", left.map((x) => `about ${x.n} for ${x.label}`).join(", "), ".")) : null,
       h("details", {}, h("summary", {}, "Show my first draft"), h("div", { class: "essay-text" }, e.draft_text)),
       h("p", { class: "editor-label" }, "Your improved writing:"),
       editor.el,
       h("div", { class: "row end" },
-        h("button", { class: "btn", onclick: (ev: Event) => submit(ev.target as HTMLButtonElement) }, "Hand in my improved writing"))));
+        h("button", { class: "btn", onclick: (ev: Event) => submit(ev.target as HTMLButtonElement) }, "I've read it — finish"))));
 }
 
 // ---- done ----------------------------------------------------------------------------

@@ -277,6 +277,20 @@ class WritingService:
             (essay_id, phase, minute, max(0, words), max(0, paste_attempts),
              max(0, paste_chars)))
 
+    def open_self_check(self, essay_id: int) -> None:
+        """Remember when the child began checking and what the draft said then, so the
+        report can tell what the check changed. Opening it again keeps the first record."""
+        with self.store.tx() as db:
+            r = db.execute("SELECT status, draft_text FROM essays WHERE id = ?",
+                           (essay_id,)).fetchone()
+            if r is None:
+                raise NotFound(f"essay {essay_id}")
+            if r["status"] != "writing":
+                raise Closed("writing time is over")
+            db.execute("INSERT INTO self_checks(essay_id, opened_at, text_before) "
+                       "VALUES(?, ?, ?) ON CONFLICT(essay_id) DO NOTHING",
+                       (essay_id, iso(self.clock()), r["draft_text"]))
+
     def submit(self, essay_id: int, kind: str = "manual",
                now: datetime | None = None, rev: int | None = None) -> bool:
         """Freeze the draft and move on to assessment. Returns False if already submitted.

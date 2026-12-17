@@ -7,7 +7,7 @@ header line is the title; a header line naming the genre (narrative, persuasive 
 information) sets the genre. Headers containing "excerpt" are skipped.
 
 For each essay it runs assessment, prepares the exercises and sends one lazy answer per
-exercise (the original sentence copied back), printing what the child would see and how
+exercise (a pointless sentence added), printing what the child would see and how
 long each step took. It uses an in-memory database: nothing is stored.
 """
 from __future__ import annotations
@@ -83,7 +83,8 @@ async def main(argv: list[str]) -> int:
                         print(f"   {k}: {sh[k]}")
                 flow.hint(ex["id"])
                 print("   hint1:", flow.exercise_view(ex["id"])["shown"]["hints"])
-                attempt = ex["quote"]  # a lazy attempt: copy the original back
+                # A lazy attempt: nothing fixed, one empty sentence added.
+                attempt = flow.exercise_view(ex["id"])["passage"] + " It was good."
                 t1 = time.monotonic()
                 r = await flow.attempt(ex["id"], attempt, 1)
                 last = r["history"][-1]

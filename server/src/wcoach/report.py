@@ -4,6 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from wcoach.habits import CLEAN_TO_RETIRE, HABITS, Piece, profile
+from wcoach.passages import word_changes
+
 GENRE_ZH = {"narrative": "记叙文", "persuasive": "议论文", "information": "说明文"}
 KIND_ZH = {"mechanical": "规则", "thinking": "思考"}
 STATUS_ZH = {"writing": "还在写", "assessing": "等待点评", "assess_failed": "点评失败待重试",
@@ -23,6 +26,11 @@ class ExerciseSummary:
     hint_level: int
     last_attempt: str | None
     last_verdict: str | None
+    habit: str = ""
+    before: str = ""      # the passage as first written; empty for old exercises
+    after: str = ""
+    slips: int = 0
+    slips_left: int = 0
 
 
 @dataclass
@@ -32,6 +40,9 @@ class EssaySummary:
     draft: dict | None
     revision: dict | None
     exercises: list[ExerciseSummary] = field(default_factory=list)
+    habits: list[str] = field(default_factory=list)
+    self_check: dict | None = None
+    errors: tuple[int, int] | None = None  # found in the draft, still in the improved text
 
 
 def _minutes_used(e: dict) -> int | None:
@@ -64,6 +75,79 @@ def _total(a: dict | None) -> str:
     return f"{t['score']}/{t['max_assessed']}" if t else "—"
 
 
+def habit_lines(pieces: list[Piece], essay_id: int) -> list[str]:
+    """One line per habit on the watch list before or after this piece."""
+    i = next((k for k, p in enumerate(pieces) if p.essay_id == essay_id), None)
+    if i is None:
+        return []
+    now, earlier = pieces[i], pieces[:i]
+    before, after = profile(earlier), profile(pieces[:i + 1])
+    watching = {w.habit: w for w in after.shown(now.genre)}
+    lines = []
+    for hid in [*watching, *(w.habit for w in before.shown(now.genre) if w.habit not in watching)]:
+        if not now.tests(hid):
+            lines.append(f"· {HABITS[hid].zh}：这篇没有对话，不计")
+            continue
+        prev = next((p for p in reversed(earlier) if p.tests(hid)), None)
+        n = now.counts.get(hid, 0)
+        line = f"· {HABITS[hid].zh}：" + (
+            f"上篇 {prev.counts.get(hid, 0)} 处 → 本篇 {n} 处" if prev else f"本篇 {n} 处")
+        if after.retired.get(hid) == essay_id:
+            line += f"，🎉 连续 {CLEAN_TO_RETIRE} 篇做到，从清单划掉"
+        elif hid in watching:
+            w = watching[hid]
+            line += ("，新上清单" if w.joined == essay_id else
+                     f"，连续做到 {w.streak}/{CLEAN_TO_RETIRE} 篇")
+        lines.append(line)
+    if lines:
+        prev_words = f"，上篇 {earlier[-1].words} 词" if earlier else ""
+        lines.insert(0, f"错误追踪（只看初稿；本篇 {now.words} 词{prev_words}）：")
+    return lines
+
+
+def habits_overview(pieces: list[Piece], last: int = 6) -> str:
+    """The watch list with the count in each recent piece, for /habits."""
+    if not pieces:
+        return "还没有错误记录，写完一篇后再看。"
+    p = profile(pieces)
+    recent = pieces[-last:]
+    lines = [f"检查单（最近 {len(recent)} 篇初稿，每篇几处，左旧右新）"]
+    for w in p.watching:
+        cells = " ".join(str(x.counts.get(w.habit, 0)) if x.tests(w.habit) else "–" for x in recent)
+        mark = "▶" if w in p.shown("narrative") + p.shown("persuasive") else "·"
+        lines.append(f"{mark} {HABITS[w.habit].zh}：{cells}（连续做到 {w.streak}/{CLEAN_TO_RETIRE}）")
+    if not p.watching:
+        lines.append("目前没有需要盯的毛病。")
+    if p.retired:
+        lines.append("已划掉：" + "、".join(HABITS[h].zh for h in p.retired))
+    lines.append("篇幅：" + " ".join(f"{x.words}词" for x in recent))
+    lines.append("▶ 是孩子现在看到的目标（对话标点只在记叙文时显示）。连续 3 篇没再犯就划掉；拼写每百词不超过 1 处也算做到。")
+    return "\n".join(lines)
+
+
+def self_check_line(c: dict) -> str:
+    changes = word_changes(c["before"], c["after"])
+    return f"交卷前自查：{c['seconds'] // 60} 分 {c['seconds'] % 60} 秒，" + (
+        "改了 " + "；".join(changes) if changes else "没有改动")
+
+
+def _exercise_line(i: int, x: ExerciseSummary) -> str:
+    state = {"done": "完成", "skipped": "跳过"}.get(x.status, "未完成")
+    tail = f"（{state}，尝试 {x.attempts} 次，提示 {x.hint_level} 级）"
+    kind = KIND_ZH.get(x.kind, x.kind)
+    if x.habit:
+        line = f"{i}. [{kind}] {HABITS[x.habit].zh}：{x.slips} 处，改掉 {x.slips - x.slips_left} 处"
+        changes = word_changes(x.before, x.after)
+        return line + ("：" + "；".join(changes) if changes else "") + tail
+    line = f"{i}. [{kind}] {x.skill}：原句“{x.before or x.quote}”"
+    if x.before:
+        if x.after.split() != x.before.split():
+            line += f" → 改成“{x.after}”"
+    elif x.last_attempt:
+        line += f" → 最后写成“{x.last_attempt}” {VERDICT_ZH.get(x.last_verdict or '', '')}"
+    return line + tail
+
+
 def essay_block(s: EssaySummary) -> str:
     e = s.essay
     lines = [f"《{e['title']}》{GENRE_ZH.get(e['genre'], e['genre'])} · 限时 {e['timer_min']} 分钟"]
@@ -75,6 +159,8 @@ def essay_block(s: EssaySummary) -> str:
                  f"{words} 词 · 尝试粘贴 {pastes} 次")
     for minute, added in bursts(s.minutes):
         lines.append(f"ℹ️ 第 {minute} 分钟字数增加 {added}，仅供参考，可以问问孩子。")
+    if s.self_check:
+        lines.append(self_check_line(s.self_check))
     lines.append(f"状态：{STATUS_ZH.get(e['status'], e['status'])}")
     if s.draft:
         score = f"得分：初稿 {_total(s.draft)}"
@@ -101,18 +187,16 @@ def essay_block(s: EssaySummary) -> str:
             lines.append(f"AI 小结：{s.draft['parent_summary']}")
         for f in s.draft.get("fact_flags") or []:
             lines.append(f"事实存疑：“{f['quote']}” — {f['comment']}")
+    lines += s.habits
     if s.exercises:
         lines.append("订正练习：")
         helps = 0
         for i, x in enumerate(s.exercises, 1):
             helps += x.hint_level
-            state = {"done": "完成", "skipped": "跳过"}.get(x.status, "未完成")
-            line = (f"{i}. [{KIND_ZH.get(x.kind, x.kind)}] {x.skill}：原句“{x.quote}”")
-            if x.last_attempt:
-                line += f" → 最后写成“{x.last_attempt}” {VERDICT_ZH.get(x.last_verdict or '', '')}"
-            line += f"（{state}，尝试 {x.attempts} 次，提示 {x.hint_level} 级）"
-            lines.append(line)
+            lines.append(_exercise_line(i, x))
         lines.append(f"共求助 {helps} 次。")
+    if s.errors and e.get("revision_submitted_at"):
+        lines.append(f"初稿共找到 {s.errors[0]} 处规则类错误，订正后还剩 {s.errors[1]} 处。")
     return "\n".join(lines)
 
 

@@ -1,14 +1,15 @@
 """Parent commands and scheduled Telegram jobs (nightly report)."""
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import time
 
-from wcoach import report
+from wcoach import plan, report, scan
 from wcoach.notify import Command, Reply
 from wcoach.rubric import GENRES
-from wcoach.writing import TIMER_PRESETS
+from wcoach.writing import TIMER_PRESETS, parse
 
 log = logging.getLogger(__name__)
 
@@ -20,6 +21,7 @@ HELP = """可用命令：
 /assign persuasive 题目 | 启发问题  指定下一篇的题目
 /essay today 或 /essay 2027-02-10  查看当天作文全文
 /report  立即发送今天的日报
+/habits  孩子的检查单和各类错误的走势
 /pair  生成 iPad 配对链接（10 分钟内有效）"""
 
 GENRE_ALIASES = {"narrative": "narrative", "n": "narrative", "记叙文": "narrative",
@@ -83,13 +85,32 @@ class TelegramApp:
                                (e["id"],)):
                 last = store.one("SELECT text, verdict FROM attempts WHERE exercise_id = ? "
                                  "ORDER BY n DESC LIMIT 1", (x["id"],))
+                targets = json.loads(x["targets"])
+                # The last accepted version, not today's text: later exercises may edit it too.
+                kept = store.one("SELECT text FROM attempts WHERE exercise_id = ? AND "
+                                 "verdict != 'try_again' ORDER BY n DESC LIMIT 1", (x["id"],))
+                after = kept["text"] if kept else x["passage"]
                 exs.append(report.ExerciseSummary(
                     x["kind"], x["skill"], x["quote"], x["status"], x["attempts"],
                     x["hint_level"], last["text"] if last else None,
-                    last["verdict"] if last else None))
-            out.append(report.EssaySummary(e, minutes, flow.assessment(e["id"], "draft"),
-                                           flow.assessment(e["id"], "revision"), exs))
+                    last["verdict"] if last else None, x["habit"], x["passage"], after,
+                    len(targets), len(plan.remaining_targets(after, targets))))
+            found = flow.habits.errors(e["id"])
+            out.append(report.EssaySummary(
+                e, minutes, flow.assessment(e["id"], "draft"),
+                flow.assessment(e["id"], "revision"), exs,
+                report.habit_lines(flow.habits.pieces(), e["id"]), self._self_check(e),
+                None if found is None else
+                (len(found), len(scan.still_there(e["revision_text"] or "", found)))))
         return out
+
+    def _self_check(self, e: dict) -> dict | None:
+        r = self.parts.store.one("SELECT * FROM self_checks WHERE essay_id = ?", (e["id"],))
+        if r is None or not e["submitted_at"]:
+            return None
+        secs = (parse(e["submitted_at"]) - parse(r["opened_at"])).total_seconds()
+        return {"seconds": max(0, int(secs)), "before": r["text_before"],
+                "after": e["draft_text"]}
 
     def week_line(self) -> str:
         prog = self.parts.writing.week_progress()
@@ -161,6 +182,8 @@ class TelegramApp:
                 if e["revision_text"] and e["revision_submitted_at"]:
                     out.append(f"《{e['title']}》修改稿：\n{e['revision_text']}")
             return Reply("\n\n".join(out))
+        if name == "habits":
+            return Reply(report.habits_overview(self.parts.flow.habits.pieces()))
         if name == "report":
             text = self.daily_text(self.parts.writing.local_date().isoformat())
             return Reply(text or "今天还没有写作。")

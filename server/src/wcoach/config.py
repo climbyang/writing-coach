@@ -19,10 +19,11 @@ class ConfigError(RuntimeError):
 @dataclass(frozen=True)
 class LLMSettings:
     base_url: str = "https://api.deepseek.com"
-    assess_model: str = "deepseek-v4-flash"
-    coach_model: str = "deepseek-v4-flash"
+    assess_model: str = "deepseek-flash"
+    coach_model: str = "deepseek-flash"
     daily_cap: int = 200
     assess_samples: int = 3  # independent markings per essay; the median is kept
+    scan_samples: int = 5    # independent error scans; an error needs most of them
     assess_timeout_s: float = 180.0
     coach_timeout_s: float = 30.0
 

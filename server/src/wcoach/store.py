@@ -66,7 +66,30 @@ CREATE TABLE IF NOT EXISTS pair_codes (
     code TEXT PRIMARY KEY, expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS llm_usage (day TEXT PRIMARY KEY, calls INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS error_scans (
+    essay_id INTEGER PRIMARY KEY, words INTEGER NOT NULL, has_speech INTEGER NOT NULL,
+    model TEXT NOT NULL, prompt_version TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS essay_errors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    essay_id INTEGER NOT NULL, habit TEXT NOT NULL, quote TEXT NOT NULL, fix TEXT NOT NULL,
+    start INTEGER NOT NULL, end INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS essay_errors_essay ON essay_errors(essay_id);
+CREATE TABLE IF NOT EXISTS self_checks (
+    essay_id INTEGER PRIMARY KEY, opened_at TEXT NOT NULL, text_before TEXT NOT NULL
+);
 """
+
+# Columns added after the first release; CREATE TABLE IF NOT EXISTS never alters a table.
+ADDED_COLUMNS = {
+    "exercises": {
+        "habit": "TEXT NOT NULL DEFAULT ''",
+        "span_start": "INTEGER", "span_end": "INTEGER",  # place in essays.revision_text
+        "targets": "TEXT NOT NULL DEFAULT '[]'",
+        "passage": "TEXT NOT NULL DEFAULT ''",           # the child's words before editing
+    },
+}
 
 
 class Store:
@@ -81,6 +104,11 @@ class Store:
             self._db.execute("PRAGMA journal_mode = WAL")
         self._lock = threading.RLock()
         self._db.executescript(SCHEMA)
+        for table, columns in ADDED_COLUMNS.items():
+            have = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
+            for name, kind in columns.items():
+                if name not in have:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
     # ---- primitives -------------------------------------------------------------------
 

@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from wcoach.flow import ASSESS_TRIES, Flow, FlowConfig, TeacherBusy
+from wcoach.flow import ASSESS_TRIES, Flow, FlowConfig, LostText, TeacherBusy, Unchanged
 from wcoach.llm import LLMBadReply, LLMError, MockProvider, UsageGuard
 from wcoach.rubric import CRITERIA
 from wcoach.writing import Conflict, NotAllowed
@@ -40,12 +40,30 @@ class Recorder:
         self.sent.append(text)
 
 
+SLIP = {"habit": "subject_verb_agreement", "quote": "they is loyal", "fix": "they are loyal"}
+MECH = "Firstly, they is loyal."
+THINK = "Secondly, dogs keep you fit because you walk them."
+
+
+class ScanAside(MockProvider):
+    """Answers error scans from .slips, so queued replies go to marking and coaching."""
+    slips: object = [SLIP]
+
+    async def complete_json(self, system, user, *, model, timeout, think=True, schema=None):
+        if json.loads(user).get("mode") != "scan":
+            return await super().complete_json(system, user, model=model, timeout=timeout)
+        self.calls.append((system, user, model))
+        if isinstance(self.slips, Exception):
+            raise self.slips
+        return {"errors": self.slips}
+
+
 def smart_fallback(system: str, user: str) -> dict:
     payload = json.loads(user)
     if payload.get("mode") == "open":
         return OPEN
     if payload.get("mode") == "check":
-        ok = "are" in payload["attempt"]
+        ok = " are " in payload["attempt"]
         return {"verdict": "correct" if ok else "try_again", "feedback": "fb",
                 "next_prompt": "np"}
     return assessor_reply(payload["essay"], payload["genre"])
@@ -53,7 +71,7 @@ def smart_fallback(system: str, user: str) -> dict:
 
 @pytest.fixture
 def env(store, writing, clock):
-    provider = MockProvider(fallback=smart_fallback)
+    provider = ScanAside(fallback=smart_fallback)
     notes = Recorder()
     guard = UsageGuard(store, 100, lambda: date(2027, 2, 10))
     cfg = FlowConfig(year_target=5, redact_names={"Ali": "[CHILD]"},
@@ -65,7 +83,8 @@ def env(store, writing, clock):
 async def give_up(flow, ex_id: int) -> None:
     """Four wrong answers unlock skip; then skip."""
     for n in range(1, 5):
-        await flow.attempt(ex_id, f"not right {n}", n)
+        passage = flow.exercise_view(ex_id)["passage"]
+        await flow.attempt(ex_id, f"{passage} Try {n}.", n)
     flow.skip(ex_id)
 
 
@@ -87,14 +106,19 @@ async def test_flow_end_to_end_with_mock(env, writing):
     # the real name never reached the model
     assert all("Ali" not in user for _, user, _ in provider.calls)
     mech, think = view["exercises"]
-    assert mech["kind"] == "mechanical" and mech["shown"]["example"] == "they are loyal"
-    r = await flow.attempt(mech["id"], "Firstly, they are loyal.", 1)
+    assert mech["passage"] == MECH and think["passage"] == THINK
+    assert "they are" not in json.dumps(mech)  # the answer is never sent to the tablet
+    r = await flow.attempt(mech["id"], "Firstly, they are very loyal.", 1)
     assert r["status"] == "done"
+    fixed = ESSAY.replace("they is loyal", "they are very loyal")
+    assert writing.essay(eid)["revision_text"] == fixed
+    assert writing.essay(eid)["draft_text"] == ESSAY
+    assert flow.exercise_view(think["id"])["passage"] == THINK  # moved along with the text
     await give_up(flow, think["id"])
-    assert writing.essay(eid)["status"] == "revising"
-    assert writing.essay(eid)["revision_text"] == ESSAY
-    flow.save_revision(eid, ESSAY.replace("they is", "they are"), 0)
-    assert flow.submit_revision(eid)
+    e = writing.essay(eid)
+    assert e["status"] == "revising" and e["revision_text"] == fixed
+    assert flow.child_view(eid)["left"] == []
+    assert flow.submit_revision(eid, e["revision_rev"])
     await flow.process(eid)
     final = flow.child_view(eid)
     assert final["essay"]["status"] == "done"
@@ -144,10 +168,10 @@ async def test_attempt_number_conflict_409(env, writing):
     eid = submitted_essay(writing)
     await flow.process(eid)
     ex = flow.child_view(eid)["exercises"][1]
-    await flow.attempt(ex["id"], "dogs keep you fit", 1)
+    await flow.attempt(ex["id"], THINK + " Yes.", 1)
     with pytest.raises(Conflict):
-        await flow.attempt(ex["id"], "another try", 1)
-    again = await flow.attempt(ex["id"], "dogs keep you fit", 1)  # retried request
+        await flow.attempt(ex["id"], THINK + " Another try.", 1)
+    again = await flow.attempt(ex["id"], THINK + " Yes.", 1)  # retried request
     assert again["attempts"] == 1
 
 
@@ -158,7 +182,7 @@ async def test_coach_outage_raises_teacher_busy_and_keeps_count(env, writing):
     ex = flow.child_view(eid)["exercises"][1]
     provider.queue(LLMError("down"))
     with pytest.raises(TeacherBusy):
-        await flow.attempt(ex["id"], "try", 1)
+        await flow.attempt(ex["id"], THINK + " Yes.", 1)
     assert flow.exercise_view(ex["id"])["attempts"] == 0
 
 
@@ -215,7 +239,7 @@ async def test_skip_during_check_is_not_overwritten(env, writing, store):
 
     provider.fallback, old = skip_while_checking, provider.fallback
     with pytest.raises(NotAllowed):
-        await flow.attempt(ex["id"], "late answer", 5)
+        await flow.attempt(ex["id"], THINK + " Late.", 5)
     provider.fallback = old
     assert flow.exercise_view(ex["id"])["status"] == "skipped"
 
@@ -311,3 +335,59 @@ async def test_unchanged_revision_is_not_marked_again(env, writing):
     await flow.process(eid)
     assert provider.calls == [] and writing.essay(eid)["status"] == "done"
     assert flow.assessment(eid, "revision") == flow.assessment(eid, "draft")
+
+
+async def test_attempt_must_change_the_passage_and_keep_it(env, writing):
+    flow, provider, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    mech = flow.child_view(eid)["exercises"][0]
+    provider.calls.clear()
+    with pytest.raises(Unchanged):
+        await flow.attempt(mech["id"], MECH + " ", 1)
+    with pytest.raises(LostText):
+        await flow.attempt(mech["id"], "are", 1)
+    assert provider.calls == [] and flow.exercise_view(mech["id"])["attempts"] == 0
+    for _ in range(3):
+        flow.hint(mech["id"])
+    r = await flow.attempt(mech["id"], MECH, 1)  # the scan may be wrong: allowed after hints
+    assert r["attempts"] == 1
+
+
+async def test_rejected_attempt_does_not_touch_the_text(env, writing):
+    flow, _, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    mech = flow.child_view(eid)["exercises"][0]
+    r = await flow.attempt(mech["id"], "Firstly, they is so loyal.", 1)
+    assert r["history"][0]["verdict"] == "try_again" and r["passage"] == MECH
+    assert writing.essay(eid)["revision_text"] == ESSAY
+
+
+async def test_failed_scan_falls_back_to_the_markers_priorities(env, writing):
+    flow, provider, notes = env
+    provider.slips = LLMError("down")
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    mech, think = flow.child_view(eid)["exercises"]
+    assert mech["passage"] == MECH and think["passage"] == THINK and notes.sent == []
+    assert flow.habits.pieces() == []       # not measured, rather than "no errors"
+    provider.slips = [SLIP]
+    flow.resume_pending()                   # picked up after the next restart
+    await flow.wait_idle()
+    assert flow.habits.pieces()[0].counts == {"subject_verb_agreement": 1}
+
+
+async def test_watch_list_reaches_the_next_piece(env, writing, store):
+    flow, _, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    for old in (-3, -2):
+        store.exec("INSERT INTO error_scans VALUES(?, 100, 0, 'm', 'v', 't')", (old,))
+        store.exec("INSERT INTO essay_errors(essay_id, habit, quote, fix, start, end) "
+                   "VALUES(?, 'spelling', 'musle', 'muscle', 0, 5)", (old,))
+        store.exec("INSERT INTO essay_errors(essay_id, habit, quote, fix, start, end) "
+                   "VALUES(?, 'spelling', 'averge', 'average', 9, 15)", (old,))
+    store.exec("UPDATE essay_errors SET fix = 'Average' WHERE fix = 'average' AND essay_id = -2")
+    [item] = flow.child_view(eid)["checklist"]
+    assert item["habit"] == "spelling" and set(item["words"]) == {"muscle", "Average"}

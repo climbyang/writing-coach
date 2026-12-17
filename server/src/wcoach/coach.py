@@ -1,11 +1,13 @@
 """Coaching exercise rules (pure) and coach-model request/reply handling.
 
 Two kinds of exercise, following how the child was tutored before:
-- mechanical (capitals, punctuation, spelling, agreement, homophones): the fix is shown
-  first with the reason, then the child applies the rule themselves;
+- mechanical (capitals, punctuation, spelling, agreement, homophones): the rule is shown on
+  an unrelated sentence (see plan.py), then the child finds the slips in their own writing;
 - thinking (ideas, detail, reasons, structure, word choice): only a sentence starter and a
   question at first; each "more help" reveals one deeper hint, the last being a similar
   example — never the answer to this sentence.
+
+The child edits their own passage in place, so an attempt is always the whole passage.
 
 The server, not the model, decides status and hint level. Seeing the example never marks
 an exercise done; only a "correct" verdict on the child's own attempt does.
@@ -17,10 +19,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
-COACH_PROMPT_VERSION = "coach-2"
+COACH_PROMPT_VERSION = "coach-3"
 MAX_HINT = 3
 SKIP_AFTER = 4          # failed attempts before skipping is offered
-MAX_ATTEMPT_CHARS = 1500
+MAX_ATTEMPT_CHARS = 4000
+MIN_KEPT = 0.6           # an attempt shorter than this share of the passage lost text
 VERDICTS = ("correct", "partly_correct", "try_again")
 
 
@@ -60,6 +63,14 @@ def on_skip(s: ExerciseState) -> ExerciseState:
     return replace(s, status="skipped")
 
 
+def same_words(a: str, b: str) -> bool:
+    return a.split() == b.split()
+
+
+def lost_text(passage: str, attempt: str) -> bool:
+    return len(attempt.split()) < MIN_KEPT * len(passage.split())
+
+
 def visible(opening: dict, kind: str, hint_level: int) -> dict:
     """What the child sees for an exercise at a given hint level."""
     hints = opening.get("hints") or []
@@ -81,17 +92,21 @@ def coach_system() -> str:
     return (PROMPT_DIR / "coach.md").read_text(encoding="utf-8")
 
 
-def open_request(genre: str, year_target: int, essay: str, exercise: dict) -> str:
+def open_request(genre: str, year_target: int, essay: str, passage: str,
+                 exercise: dict) -> str:
     return json.dumps({"mode": "open", "genre": genre, "target_year": year_target,
-                       "essay": essay, "exercise": exercise}, ensure_ascii=False)
+                       "essay": essay, "passage": passage, "exercise": exercise},
+                      ensure_ascii=False)
 
 
-def check_request(genre: str, year_target: int, essay: str, exercise: dict, opening: dict,
-                  hint_level: int, attempt: str, previous: list[dict]) -> str:
+def check_request(genre: str, year_target: int, exercise: dict, shown: dict, passage: str,
+                  targets: list[dict], hint_level: int, attempt: str,
+                  previous: list[dict]) -> str:
     return json.dumps({"mode": "check", "genre": genre, "target_year": year_target,
-                       "essay": essay, "exercise": exercise, "shown": opening,
-                       "hint_level": hint_level, "previous_attempts": previous[-3:],
-                       "attempt": attempt}, ensure_ascii=False)
+                       "exercise": exercise, "shown": shown, "passage": passage,
+                       "slips": targets, "hint_level": hint_level,
+                       "previous_feedback": previous[-2:], "attempt": attempt},
+                      ensure_ascii=False)
 
 
 def _s(v: object, limit: int = 700) -> str:

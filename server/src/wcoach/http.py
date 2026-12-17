@@ -128,7 +128,11 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
         return JSONResponse({"token": token})
 
     async def today(request: Request) -> Any:
-        return writing.today()
+        out = writing.today()
+        if flow is not None and out["mode"] == "offers":
+            for o in out["offers"]:
+                o["checklist"] = flow.habits.checklist(o["genre"])
+        return out
 
     async def start(request: Request) -> Any:
         body = await json_body(request)
@@ -211,6 +215,10 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
                               field(body, "paste_chars", int))
         return {"ok": True}
 
+    async def self_check(request: Request) -> Any:
+        writing.open_self_check(essay_id(request))
+        return {"ok": True}
+
     async def submit(request: Request) -> Any:
         eid = essay_id(request)
         if writing.submit(eid, "manual", rev=await optional_rev(request)):
@@ -225,6 +233,7 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
         Route("/api/essays/{essay_id:int}", guard(get_essay)),
         Route("/api/essays/{essay_id:int}/draft", guard(save_draft), methods=["PUT"]),
         Route("/api/essays/{essay_id:int}/minutes", guard(minutes), methods=["POST"]),
+        Route("/api/essays/{essay_id:int}/self-check", guard(self_check), methods=["POST"]),
         Route("/api/essays/{essay_id:int}/submit", guard(submit), methods=["POST"]),
         Route("/api/essays/{essay_id:int}/revision", guard(save_revision), methods=["PUT"]),
         Route("/api/essays/{essay_id:int}/revision/submit", guard(submit_revision),

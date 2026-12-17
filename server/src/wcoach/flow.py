@@ -9,13 +9,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Coroutine
 
-from wcoach import coach
+from wcoach import coach, plan, scan, schemas
 from wcoach.assess import Assessment, AssessInvalid, build_request, consensus, validate
 from wcoach.llm import LLMBadReply, LLMError, Provider, UsageGuard
+from wcoach.habits import HABITS, HabitBook
+from wcoach.passages import follow
 from wcoach.redact import redact, restore_obj
 from wcoach.report import same_text
 from wcoach.rubric import CRITERIA
@@ -30,10 +34,20 @@ Notify = Callable[[str], Awaitable[None]]
 
 # The model sometimes breaks its own JSON; each extra try costs the child under a minute.
 ASSESS_TRIES = 3
+SCAN_TRIES = 2
+BACKFILL_MAX = 10  # earlier pieces scanned after a restart, newest first
 
 
 class TeacherBusy(WritingError):
     code = "teacher_busy"
+
+
+class Unchanged(WritingError):
+    code = "unchanged"
+
+
+class LostText(WritingError):
+    code = "lost_text"
 
 
 @dataclass(frozen=True)
@@ -45,6 +59,7 @@ class FlowConfig:
     assess_timeout_s: float = 180.0
     coach_timeout_s: float = 30.0
     assess_samples: int = 1
+    scan_samples: int = 1
 
 
 class Flow:
@@ -58,6 +73,7 @@ class Flow:
         self.cfg = cfg
         self.notify = notify
         self.clock = clock
+        self.habits = HabitBook(store)
         self._tasks: set[asyncio.Task] = set()
         self._running: set[int] = set()
 
@@ -67,7 +83,10 @@ class Flow:
         if essay_id in self._running:
             return
         self._running.add(essay_id)
-        task = asyncio.get_running_loop().create_task(self._run(essay_id))
+        self._spawn(self._run(essay_id))
+
+    def _spawn(self, job: Coroutine) -> None:
+        task = asyncio.get_running_loop().create_task(job)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -82,6 +101,22 @@ class Flow:
         for r in self.store.all("SELECT id FROM essays WHERE status IN "
                                 "('assessing', 'reassessing')"):
             self.schedule_assessment(r["id"])
+        missing = [r["id"] for r in self.store.all(
+            "SELECT id FROM essays WHERE status IN ('coaching', 'revising', 'done') AND "
+            "draft_text != '' AND id NOT IN (SELECT essay_id FROM error_scans) "
+            "ORDER BY id DESC LIMIT ?", (BACKFILL_MAX,))]
+        if missing:
+            self._spawn(self._backfill(missing))
+
+    async def _backfill(self, essay_ids: list[int]) -> None:
+        """Scan pieces that have no error record yet, so the watch list has its history."""
+        for essay_id in essay_ids:
+            text = self.writing.essay(essay_id)["draft_text"]
+            errors = await self._scan(essay_id, text)
+            if errors is not None:
+                with self.store.tx() as db:
+                    self._store_scan(db, essay_id, text, errors)
+                log.info("essay %s scanned: %s errors", essay_id, len(errors))
 
     async def wait_idle(self) -> None:
         while self._tasks:
@@ -89,12 +124,14 @@ class Flow:
 
     # ---- model calls --------------------------------------------------------------------
 
-    async def _call(self, system: str, user: str, model: str, timeout: float) -> dict:
+    async def _call(self, system: str, user: str, model: str, timeout: float,
+                    schema: dict, think: bool = True) -> dict:
         """The only path to the model: every outgoing field (essay, titles, quotes, earlier
         answers) is redacted here, and names are restored in the reply."""
         self.guard.charge()
         red, mapping = redact(user, self.cfg.redact_names)
-        raw = await self.provider.complete_json(system, red, model=model, timeout=timeout)
+        raw = await self.provider.complete_json(system, red, model=model, timeout=timeout,
+                                                think=think, schema=schema)
         return restore_obj(raw, mapping)  # type: ignore[return-value]
 
     async def process(self, essay_id: int) -> None:
@@ -111,7 +148,17 @@ class Flow:
             if version == "revision" and self._reuse_unchanged(e):
                 self._set_status(essay_id, ok_status, None)
                 return
-            assessment = await self._assess(e, text)
+            errors: list[scan.Error] | None = None
+            if version == "draft":
+                marked, errors = await asyncio.gather(
+                    self._assess(e, text), self._scan(essay_id, text), return_exceptions=True)
+                if isinstance(marked, BaseException):
+                    raise marked
+                if isinstance(errors, BaseException):
+                    raise errors
+                assessment = marked
+            else:
+                assessment = await self._assess(e, text)
             with self.store.tx() as db:
                 db.execute(
                     "INSERT INTO assessments(essay_id, version, model, prompt_version, "
@@ -126,13 +173,23 @@ class Flow:
                      assessment.total.max_assessed if assessment.total else None,
                      sum(c.max for c in CRITERIA[e["genre"]]), iso(self.clock())))
                 if version == "draft":
+                    if errors is not None:
+                        self._store_scan(db, essay_id, text, errors)
+                    # Corrections go straight into a copy; the draft itself never changes.
+                    db.execute("UPDATE essays SET revision_text = draft_text, "
+                               "revision_rev = 0 WHERE id = ?", (essay_id,))
                     db.execute("DELETE FROM exercises WHERE essay_id = ?", (essay_id,))
-                    for seq, p in enumerate(assessment.priorities, start=1):
+                    todo = plan.plan(text, assessment.priorities, errors,
+                                     self.habits.shown_habits(e["genre"], before=essay_id))
+                    for seq, p in enumerate(todo, start=1):
                         db.execute(
                             "INSERT INTO exercises(essay_id, seq, skill, kind, quote, why, "
-                            "status) VALUES(?, ?, ?, ?, ?, ?, 'active')",
+                            "status, habit, span_start, span_end, targets, passage) "
+                            "VALUES(?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)",
                             (essay_id, seq, p.skill, p.kind, p.quote,
-                             json.dumps({"why": p.why, "goal": p.goal}, ensure_ascii=False)))
+                             json.dumps({"why": p.why, "goal": p.goal}, ensure_ascii=False),
+                             p.habit, *p.span, json.dumps(p.targets, ensure_ascii=False),
+                             text[p.span[0]:p.span[1]]))
             if version == "draft":
                 await self._open_all(essay_id)
             self._set_status(essay_id, ok_status, None)
@@ -183,16 +240,57 @@ class Flow:
         for _ in range(ASSESS_TRIES):  # ask again on a malformed reply
             try:
                 raw = await self._call(system, user, self.cfg.assess_model,
-                                       self.cfg.assess_timeout_s)
+                                       self.cfg.assess_timeout_s,
+                                       schemas.assessment(e["genre"]))
                 return validate(raw, e["genre"], text)
             except (LLMBadReply, AssessInvalid) as exc:
                 last = exc
         assert last is not None
         raise last
 
+    async def _scan(self, essay_id: int, text: str) -> list[scan.Error] | None:
+        """Errors most scans agree on; None when no scan worked. Never raises: the scan
+        improves the exercises but must not cost the child their feedback."""
+        n = self.cfg.scan_samples
+        results = await asyncio.gather(*(self._scan_once(text) for _ in range(n)),
+                                       return_exceptions=True)
+        runs = [r for r in results if isinstance(r, list)]
+        errors = [r for r in results if isinstance(r, BaseException)]
+        if errors:
+            log.warning("essay %s: %s of %s error scans failed (%s)", essay_id, len(errors), n,
+                        type(errors[0]).__name__)
+        return scan.agree(runs) if runs else None
+
+    async def _scan_once(self, text: str) -> list[scan.Error]:
+        last: Exception | None = None
+        for _ in range(SCAN_TRIES):
+            try:
+                # Listing slips one by one sends a reasoning model round in circles until
+                # its token budget is gone; without reasoning it takes seconds.
+                raw = await self._call(scan.scan_system(), scan.scan_request(text),
+                                       self.cfg.assess_model, self.cfg.assess_timeout_s,
+                                       schemas.SCAN, think=False)
+                return scan.validate_scan(raw, text)
+            except (LLMBadReply, scan.ScanInvalid) as exc:
+                last = exc
+        assert last is not None
+        raise last
+
+    def _store_scan(self, db: sqlite3.Connection, essay_id: int, text: str,
+                    errors: list[scan.Error]) -> None:
+        db.execute("INSERT OR REPLACE INTO error_scans(essay_id, words, has_speech, model, "
+                   "prompt_version, created_at) VALUES(?, ?, ?, ?, ?, ?)",
+                   (essay_id, len(text.split()), scan.has_speech(text), self.cfg.assess_model,
+                    scan.SCAN_PROMPT_VERSION, iso(self.clock())))
+        db.execute("DELETE FROM essay_errors WHERE essay_id = ?", (essay_id,))
+        db.executemany("INSERT INTO essay_errors(essay_id, habit, quote, fix, start, end) "
+                       "VALUES(?, ?, ?, ?, ?, ?)",
+                       [(essay_id, x.habit, x.quote, x.fix, x.start, x.end) for x in errors])
+
     async def _open_all(self, essay_id: int) -> None:
         ids = [r["id"] for r in self.store.all(
-            "SELECT id FROM exercises WHERE essay_id = ? ORDER BY seq", (essay_id,))]
+            "SELECT id FROM exercises WHERE essay_id = ? AND habit = '' ORDER BY seq",
+            (essay_id,))]
         results = await asyncio.gather(*(self.open_exercise(i) for i in ids),
                                        return_exceptions=True)
         for r in results:  # surface the first failure; successful openings are kept
@@ -201,16 +299,19 @@ class Flow:
 
     async def open_exercise(self, ex_id: int) -> dict:
         ex = self._exercise(ex_id)
+        if ex["habit"]:
+            return {}  # rule exercises are built by plan.rule_view, not by the model
         if ex["last_prompt"]:
             return json.loads(ex["last_prompt"])
         e = self.writing.essay(ex["essay_id"])
-        user = coach.open_request(e["genre"], self.cfg.year_target, e["draft_text"],
-                                  self._ex_payload(ex))
+        user = coach.open_request(e["genre"], self.cfg.year_target,
+                                  e["revision_text"] or e["draft_text"],
+                                  self._passage(ex, e), self._ex_payload(ex))
         last: Exception | None = None
         for _ in range(2):
             try:
                 raw = await self._call(coach.coach_system(), user, self.cfg.coach_model,
-                                       self.cfg.coach_timeout_s)
+                                       self.cfg.coach_timeout_s, schemas.OPENING)
                 opening = coach.parse_open(raw)
                 break
             except (LLMBadReply, coach.CoachInvalid) as exc:
@@ -230,8 +331,26 @@ class Flow:
         return dict(r)
 
     @staticmethod
+    def _passage(ex: dict, e: dict) -> str:
+        """The part of the improved text this exercise is about, as it stands now."""
+        if ex["span_start"] is None:
+            return ex["quote"]  # created before passages existed
+        return (e["revision_text"] or e["draft_text"])[ex["span_start"]:ex["span_end"]]
+
+    def _shown(self, ex: dict, passage: str) -> dict | None:
+        if ex["habit"]:
+            return plan.rule_view(ex["habit"], passage, json.loads(ex["targets"]),
+                                  ex["hint_level"])
+        if not ex["last_prompt"]:
+            return None
+        return coach.visible(json.loads(ex["last_prompt"]), ex["kind"], ex["hint_level"])
+
+    @staticmethod
     def _ex_payload(ex: dict) -> dict:
         meta = json.loads(ex["why"])
+        if ex["habit"]:
+            h = HABITS[ex["habit"]]
+            return {"skill": h.label, "kind": ex["kind"], "covers": h.covers, "rule": h.rule}
         return {"skill": ex["skill"], "kind": ex["kind"], "quote": ex["quote"],
                 "why": meta.get("why", ""), "goal": meta.get("goal", "")}
 
@@ -254,7 +373,7 @@ class Flow:
     async def attempt(self, ex_id: int, text: str, n: int) -> dict:
         text = text.strip()
         if not text or len(text) > coach.MAX_ATTEMPT_CHARS:
-            raise WritingError("attempt must be 1-1500 characters")
+            raise WritingError(f"attempt must be 1-{coach.MAX_ATTEMPT_CHARS} characters")
         ex = self._exercise(ex_id)
         prior = self.store.one("SELECT * FROM attempts WHERE exercise_id = ? AND n = ?",
                                (ex_id, n))
@@ -266,20 +385,32 @@ class Flow:
         state = self._state(ex)
         if state.status in ("done", "skipped"):
             raise NotAllowed("exercise finished")
-        opening = await self.open_exercise(ex_id)
-        previous = [{"text": r["text"], "verdict": r["verdict"]} for r in self.store.all(
-            "SELECT text, verdict FROM attempts WHERE exercise_id = ? ORDER BY n", (ex_id,))]
-        user = coach.check_request(e["genre"], self.cfg.year_target, e["draft_text"],
-                                   self._ex_payload(ex),
-                                   coach.visible(opening, ex["kind"], ex["hint_level"]),
-                                   ex["hint_level"], text, previous)
+        passage = self._passage(ex, e)
+        # After the last hint an unchanged passage may be handed in: the scan can be wrong.
+        if coach.same_words(text, passage) and ex["hint_level"] < coach.MAX_HINT:
+            raise Unchanged("nothing was changed yet")
+        if coach.lost_text(passage, text):
+            raise LostText("most of the passage is gone")
+        await self.open_exercise(ex_id)
+        ex = self._exercise(ex_id)
+        previous = [json.loads(r["feedback"])["feedback"] for r in self.store.all(
+            "SELECT feedback FROM attempts WHERE exercise_id = ? ORDER BY n", (ex_id,))]
+        targets = plan.remaining_targets(passage, json.loads(ex["targets"]))
+        user = coach.check_request(
+            e["genre"], self.cfg.year_target, self._ex_payload(ex),
+            self._shown(ex, passage) or {}, passage,
+            [{"quote": t["quote"], "fix": t["fix"]} for t in targets],
+            ex["hint_level"], text, previous)
         try:
-            raw = await self._call(coach.coach_system(), user, self.cfg.coach_model,
-                                   self.cfg.coach_timeout_s)
-            result = coach.parse_check(raw)
+            result = await self._check(user)
         except (LLMError, coach.CoachInvalid) as exc:
             log.warning("coach check failed for exercise %s: %s", ex_id, type(exc).__name__)
             raise TeacherBusy("the coach model did not answer") from exc
+        if ex["habit"] == "spelling" and result["verdict"] != "correct":
+            left = plan.remaining_targets(text, targets)
+            if plan.gives_away(result["feedback"] + result["next_prompt"],
+                               [t["fix"] for t in left]):
+                result = {**result, "feedback": plan.still_to_fix(len(left)), "next_prompt": ""}
         new = coach.on_attempt(state, result["verdict"])
         with self.store.tx() as db:
             cur = db.execute("SELECT attempts, status FROM exercises WHERE id = ?",
@@ -296,8 +427,41 @@ class Flow:
                         ex["hint_level"], iso(self.clock())))
             db.execute("UPDATE exercises SET attempts = ?, status = ? WHERE id = ?",
                        (new.attempts, new.status, ex_id))
+            if result["verdict"] != "try_again" and ex["span_start"] is not None:
+                self._write_back(db, ex, passage, text)
         self._maybe_finish_coaching(ex["essay_id"])
         return self.exercise_view(ex_id)
+
+    async def _check(self, user: str) -> dict:
+        for last in (False, True):
+            try:
+                raw = await self._call(coach.coach_system(), user, self.cfg.coach_model,
+                                       self.cfg.coach_timeout_s, schemas.VERDICT)
+                return coach.parse_check(raw)
+            except (LLMBadReply, coach.CoachInvalid):
+                if last:
+                    raise
+        raise AssertionError("unreachable")
+
+    def _write_back(self, db: sqlite3.Connection, ex: dict, old: str, new: str) -> None:
+        """Put the corrected passage into the improved text and move the places the other
+        exercises point at."""
+        whole = db.execute("SELECT revision_text FROM essays WHERE id = ?",
+                           (ex["essay_id"],)).fetchone()["revision_text"]
+        edited = (ex["span_start"], ex["span_end"])
+        if whole[edited[0]:edited[1]] != old:
+            raise Conflict("", ex["attempts"])
+        whole = whole[:edited[0]] + new + whole[edited[1]:]
+        db.execute("UPDATE essays SET revision_text = ?, revision_rev = revision_rev + 1 "
+                   "WHERE id = ?", (whole, ex["essay_id"]))
+        db.execute("UPDATE exercises SET span_end = ? WHERE id = ?",
+                   (edited[0] + len(new), ex["id"]))
+        for o in db.execute("SELECT id, span_start, span_end FROM exercises WHERE essay_id = ? "
+                            "AND id != ? AND span_start IS NOT NULL",
+                            (ex["essay_id"], ex["id"])).fetchall():
+            span = follow((o["span_start"], o["span_end"]), edited, old, new, whole)
+            db.execute("UPDATE exercises SET span_start = ?, span_end = ? WHERE id = ?",
+                       (*span, o["id"]))
 
     def hint(self, ex_id: int) -> dict:
         ex = self._exercise(ex_id)
@@ -327,7 +491,8 @@ class Flow:
 
     def exercise_view(self, ex_id: int) -> dict:
         ex = self._exercise(ex_id)
-        opening = json.loads(ex["last_prompt"]) if ex["last_prompt"] else {}
+        passage = self._passage(ex, self.writing.essay(ex["essay_id"]))
+        shown = self._shown(ex, passage)
         attempts = []
         for r in self.store.all("SELECT * FROM attempts WHERE exercise_id = ? ORDER BY n",
                                 (ex_id,)):
@@ -336,9 +501,9 @@ class Flow:
                              "feedback": fb["feedback"], "next_prompt": fb["next_prompt"]})
         return {"id": ex["id"], "seq": ex["seq"], "skill": ex["skill"], "kind": ex["kind"],
                 "quote": ex["quote"], "status": ex["status"], "hint_level": ex["hint_level"],
-                "attempts": ex["attempts"], "ready": bool(opening),
-                "shown": coach.visible(opening, ex["kind"], ex["hint_level"]) if opening else
-                None, "history": attempts}
+                "attempts": ex["attempts"], "ready": shown is not None, "shown": shown,
+                "passage": passage, "span": [ex["span_start"], ex["span_end"]],
+                "history": attempts}
 
     # ---- revision ---------------------------------------------------------------------
 
@@ -405,9 +570,19 @@ class Flow:
             out[version] = a
         out["exercises"] = [self.exercise_view(r["id"]) for r in self.store.all(
             "SELECT id FROM exercises WHERE essay_id = ? ORDER BY seq", (essay_id,))]
+        out["checklist"] = self.habits.checklist(e["genre"], before=essay_id)
+        if e["status"] == "revising":
+            out["left"] = self._left(essay_id, e["revision_text"] or "")
         if out["draft"] and out["revision"]:
             out["compare"] = compare(out["draft"], out["revision"])
         return out
+
+
+    def _left(self, essay_id: int, text: str) -> list[dict]:
+        """How many slips of each kind are still in the improved text, most first."""
+        counts = Counter(x["habit"] for x in scan.still_there(
+            text, self.habits.errors(essay_id) or []))
+        return [{"label": HABITS[h].label, "n": n} for h, n in counts.most_common(3)]
 
 
 def compare(first: dict, second: dict) -> dict:

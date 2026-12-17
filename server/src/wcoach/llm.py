@@ -3,9 +3,14 @@
 DeepSeekProvider talks to any OpenAI-compatible /chat/completions endpoint; MockProvider
 replays canned replies for tests and offline runs. Callers never log prompts or replies,
 because both contain the child's writing.
+
+On DeepSeek itself a reply schema is sent as a strict tool call, which holds the model to
+the shape; plain JSON mode sometimes returned broken JSON. Thinking stays on where judgement
+matters (it also makes temperature irrelevant) and off for listing tasks.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections import deque
@@ -20,7 +25,11 @@ log = logging.getLogger(__name__)
 
 # Covers hidden reasoning plus the answer. An assessment typically uses 4000-8000 tokens, but
 # reasoning length varies a lot between runs (over 11000 seen), so leave generous headroom.
-MAX_TOKENS = 16000
+MAX_TOKENS = 32000
+# Busy or briefly broken: worth one more request after a short wait.
+RETRY_STATUS = (429, 500, 502, 503)
+RETRY_WAIT_S = 2.0
+SUBMIT = "submit"
 
 
 class LLMError(RuntimeError):
@@ -33,37 +42,49 @@ class LLMBadReply(LLMError):
 
 class Provider(Protocol):
     async def complete_json(self, system: str, user: str, *, model: str,
-                            timeout: float) -> dict: ...
+                            timeout: float, think: bool = True,
+                            schema: dict | None = None) -> dict: ...
 
 
 class DeepSeekProvider:
     def __init__(self, api_key: str, base_url: str, client: httpx.AsyncClient) -> None:
         self._key = api_key
-        self._url = base_url.rstrip("/") + "/chat/completions"
+        base = base_url.rstrip("/")
+        self._deepseek = httpx.URL(base).host == "api.deepseek.com"
+        self._url = base + "/chat/completions"
+        self._strict_url = base + "/beta/chat/completions"  # strict tools are a beta feature
         self._http = client
 
     async def complete_json(self, system: str, user: str, *, model: str,
-                            timeout: float) -> dict:
+                            timeout: float, think: bool = True,
+                            schema: dict | None = None) -> dict:
         if not self._key:
             raise LLMError("no API key configured")
-        body = {
+        strict = schema is not None and self._deepseek
+        if strict:
+            system += f"\n\nCall the {SUBMIT} function exactly once with the result."
+        body: dict = {
             "model": model,
-            "temperature": 0.3,
             "max_tokens": MAX_TOKENS,
-            "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}],
         }
-        try:
-            resp = await self._http.post(self._url, json=body, timeout=timeout,
-                                         headers={"Authorization": f"Bearer {self._key}"})
-        except httpx.HTTPError as exc:
-            raise LLMError(f"request failed: {type(exc).__name__}") from exc
-        if resp.status_code != 200:
-            raise LLMError(f"HTTP {resp.status_code}")
+        if self._deepseek:
+            body["thinking"] = {"type": "enabled" if think else "disabled"}
+        if strict:
+            body["tools"] = [{"type": "function", "function": {
+                "name": SUBMIT, "description": "Hand in the finished result.",
+                "strict": True, "parameters": schema}}]
+            if not think:  # a forced call is refused while thinking
+                body["tool_choice"] = {"type": "function", "function": {"name": SUBMIT}}
+        else:
+            body["response_format"] = {"type": "json_object"}
+        resp = await self._post(self._strict_url if strict else self._url, body, timeout)
         try:
             choice = resp.json()["choices"][0]
-            text = choice["message"].get("content") or ""
+            message = choice["message"]
+            calls = message.get("tool_calls") or []
+            text = (calls[0]["function"]["arguments"] if calls else message.get("content")) or ""
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise LLMBadReply(f"unexpected reply shape: {type(exc).__name__}") from exc
         if choice.get("finish_reason") == "length":
@@ -77,6 +98,20 @@ class DeepSeekProvider:
         if not isinstance(data, dict):
             raise LLMBadReply("reply JSON is not an object")
         return data
+
+    async def _post(self, url: str, body: dict, timeout: float) -> httpx.Response:
+        for last in (False, True):
+            try:
+                resp = await self._http.post(url, json=body, timeout=timeout,
+                                             headers={"Authorization": f"Bearer {self._key}"})
+            except httpx.HTTPError as exc:
+                raise LLMError(f"request failed: {type(exc).__name__}") from exc
+            if resp.status_code == 200:
+                return resp
+            if last or resp.status_code not in RETRY_STATUS:
+                break
+            await asyncio.sleep(RETRY_WAIT_S)
+        raise LLMError(f"HTTP {resp.status_code}")
 
 
 class MockProvider:
@@ -92,7 +127,8 @@ class MockProvider:
         self.replies.extend(replies)
 
     async def complete_json(self, system: str, user: str, *, model: str,
-                            timeout: float) -> dict:
+                            timeout: float, think: bool = True,
+                            schema: dict | None = None) -> dict:
         self.calls.append((system, user, model))
         if self.replies:
             reply = self.replies.popleft()

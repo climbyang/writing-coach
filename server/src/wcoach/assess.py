@@ -15,7 +15,7 @@ from statistics import median_low
 from wcoach.rubric import CRITERIA, RUBRIC_VERSION, Genre, Total, total
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
-ASSESSOR_PROMPT_VERSION = "assessor-2"
+ASSESSOR_PROMPT_VERSION = "assessor-3"
 MAX_PRIORITIES = 3
 KINDS = ("mechanical", "thinking")
 
@@ -191,6 +191,8 @@ def validate(raw: dict, genre: Genre, essay: str) -> Assessment:
     for cid, c in spec.items():
         item = seen[cid]
         level = item.get("level")
+        if level == -1:  # "cannot be judged"; a strict schema has no null
+            level = None
         if level is not None:
             if isinstance(level, bool) or not isinstance(level, int) or not 0 <= level <= c.max:
                 raise AssessInvalid(f"{cid} level {level!r} outside 0..{c.max}")

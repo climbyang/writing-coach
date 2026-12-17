@@ -18,12 +18,15 @@ def _sentences(text: str) -> list[str]:
 def reply(system: str, user: str) -> dict:
     payload = json.loads(user)
     mode = payload.get("mode")
+    if mode == "scan":
+        # Every sentence's first word is reported as a spelling slip.
+        words = [s.split()[0] for s in _sentences(payload["essay"]) if s.split()]
+        return {"errors": [{"habit": "spelling", "quote": w, "fix": w + "x"} for w in words]}
     if mode == "open":
         ex = payload["exercise"]
         return {"intro": "Great effort! 🌟 Let's make one part even better.",
                 "task": f"Look at “{ex['quote']}”. Rewrite it so it is clearer.",
-                "starter": "" if ex["kind"] == "mechanical" else "This matters because...",
-                "example": ex["quote"] if ex["kind"] == "mechanical" else "",
+                "starter": "This matters because...",
                 "hints": ["What is the main idea here?", "Try adding a reason with 'because'.",
                           "Example about pets: 'Dogs need walks because exercise keeps them healthy.'"]}
     if mode == "check":
