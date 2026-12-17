@@ -3,8 +3,8 @@ from datetime import date
 
 import pytest
 
-from wcoach.flow import Flow, FlowConfig, TeacherBusy
-from wcoach.llm import LLMError, MockProvider, UsageGuard
+from wcoach.flow import ASSESS_TRIES, Flow, FlowConfig, TeacherBusy
+from wcoach.llm import LLMBadReply, LLMError, MockProvider, UsageGuard
 from wcoach.rubric import CRITERIA
 from wcoach.writing import Conflict, NotAllowed
 
@@ -236,3 +236,32 @@ async def test_revision_submit_checks_rev(env, writing):
     with pytest.raises(Conflict):
         flow.submit_revision(eid, rev=0)
     assert flow.submit_revision(eid, rev=1)
+
+
+async def test_bad_reply_is_retried_once(env, writing):
+    flow, provider, notes = env
+    eid = submitted_essay(writing)
+    provider.queue(LLMBadReply("reply hit the token limit"))
+    await flow.process(eid)
+    assert writing.essay(eid)["status"] == "coaching"
+    assert notes.sent == []
+
+
+async def test_bad_exercise_opening_is_retried_once(env, writing):
+    flow, provider, notes = env
+    eid = submitted_essay(writing)
+    provider.queue(assessor_reply(ESSAY, writing.essay(eid)["genre"]),
+                   LLMBadReply("reply is not JSON"))
+    await flow.process(eid)
+    assert writing.essay(eid)["status"] == "coaching"
+    assert notes.sent == []
+
+
+async def test_repeated_bad_reply_fails_and_logs_the_reason(env, writing, caplog):
+    flow, provider, notes = env
+    eid = submitted_essay(writing)
+    provider.queue(*[LLMBadReply("reply hit the token limit")] * ASSESS_TRIES)
+    await flow.process(eid)
+    assert writing.essay(eid)["status"] == "assess_failed"
+    assert "reply hit the token limit" in caplog.text
+    assert len(notes.sent) == 1

@@ -15,7 +15,7 @@ from typing import Awaitable, Callable
 
 from wcoach import coach
 from wcoach.assess import AssessInvalid, build_request, validate
-from wcoach.llm import LLMError, Provider, UsageGuard
+from wcoach.llm import LLMBadReply, LLMError, Provider, UsageGuard
 from wcoach.redact import redact, restore_obj
 from wcoach.rubric import CRITERIA
 from wcoach.store import Store
@@ -25,6 +25,10 @@ from wcoach.writing import (MAX_CHARS, Closed, Conflict, NotAllowed, NotFound, W
 log = logging.getLogger(__name__)
 
 Notify = Callable[[str], Awaitable[None]]
+
+
+# The model sometimes breaks its own JSON; each extra try costs the child under a minute.
+ASSESS_TRIES = 3
 
 
 class TeacherBusy(WritingError):
@@ -129,7 +133,10 @@ class Flow:
             self._set_status(essay_id, ok_status, None)
         except Exception as exc:  # any failure must leave a retryable state, never "assessing"
             known = isinstance(exc, (LLMError, AssessInvalid))
-            if known:
+            if isinstance(exc, LLMError):
+                log.warning("assessment of essay %s failed: %s: %s", essay_id,
+                            type(exc).__name__, exc)
+            elif known:  # validation messages can echo reply text, so log the type only
                 log.warning("assessment of essay %s failed: %s", essay_id, type(exc).__name__)
             else:
                 log.exception("assessment of essay %s crashed", essay_id)
@@ -142,12 +149,12 @@ class Flow:
         system, user = build_request(e["genre"], self.cfg.year_target, e["title"],
                                      e["prompt"], text)
         last: Exception | None = None
-        for _ in range(2):  # one retry on a malformed reply
-            raw = await self._call(system, user, self.cfg.assess_model,
-                                   self.cfg.assess_timeout_s)
+        for _ in range(ASSESS_TRIES):  # ask again on a malformed reply
             try:
+                raw = await self._call(system, user, self.cfg.assess_model,
+                                       self.cfg.assess_timeout_s)
                 return validate(raw, e["genre"], text)
-            except AssessInvalid as exc:
+            except (LLMBadReply, AssessInvalid) as exc:
                 last = exc
         assert last is not None
         raise last
@@ -170,12 +177,12 @@ class Flow:
                                   self._ex_payload(ex))
         last: Exception | None = None
         for _ in range(2):
-            raw = await self._call(coach.coach_system(), user, self.cfg.coach_model,
-                                   self.cfg.coach_timeout_s)
             try:
+                raw = await self._call(coach.coach_system(), user, self.cfg.coach_model,
+                                       self.cfg.coach_timeout_s)
                 opening = coach.parse_open(raw)
                 break
-            except coach.CoachInvalid as exc:
+            except (LLMBadReply, coach.CoachInvalid) as exc:
                 last = exc
         else:
             raise AssessInvalid(f"exercise opening invalid: {last}")

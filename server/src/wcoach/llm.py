@@ -18,9 +18,17 @@ from wcoach.store import Store
 
 log = logging.getLogger(__name__)
 
+# Covers hidden reasoning plus the answer. An assessment typically uses 4000-8000 tokens, but
+# reasoning length varies a lot between runs (over 11000 seen), so leave generous headroom.
+MAX_TOKENS = 16000
+
 
 class LLMError(RuntimeError):
-    pass
+    """Messages are logged and shown to the parent: never put reply text in them."""
+
+
+class LLMBadReply(LLMError):
+    """The model answered, but unusably (cut off, empty, not JSON); worth asking again."""
 
 
 class Provider(Protocol):
@@ -41,7 +49,7 @@ class DeepSeekProvider:
         body = {
             "model": model,
             "temperature": 0.3,
-            "max_tokens": 8000,
+            "max_tokens": MAX_TOKENS,
             "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}],
@@ -57,15 +65,17 @@ class DeepSeekProvider:
             choice = resp.json()["choices"][0]
             text = choice["message"].get("content") or ""
         except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise LLMError(f"unexpected reply shape: {exc}") from exc
+            raise LLMBadReply(f"unexpected reply shape: {type(exc).__name__}") from exc
+        if choice.get("finish_reason") == "length":
+            raise LLMBadReply(f"reply hit the token limit ({MAX_TOKENS})")
         if not text.strip():
-            raise LLMError(f"empty reply (finish_reason={choice.get('finish_reason')!r})")
+            raise LLMBadReply(f"empty reply (finish_reason={choice.get('finish_reason')!r})")
         try:
             data = json.loads(text)
         except ValueError as exc:
-            raise LLMError("reply is not JSON") from exc
+            raise LLMBadReply("reply is not JSON") from exc
         if not isinstance(data, dict):
-            raise LLMError("reply JSON is not an object")
+            raise LLMBadReply("reply JSON is not an object")
         return data
 
 
