@@ -374,6 +374,21 @@ async def test_backfill_pays_what_a_finished_piece_is_still_owed(env, writing, s
     assert stars(flow) == {"plan": PLAN, "finish": FINISH}
 
 
+async def test_restart_leaves_one_starter_star_and_old_pieces_unpaid(env, writing):
+    flow, _, _ = env
+    e = writing.start(writing.today()["offers"][0]["id"])
+    writing.save_draft(e["id"], ESSAY, 0)
+    writing.submit(e["id"])
+    await flow.process(e["id"])
+    await finish(flow, writing, e["id"])
+    flow.rewards.set_plan(5)
+    flow.rewards.give("test", 1, 9, "n")
+    await flow.rewards.issue_cards()
+    flow.rewards.restart()
+    flow.rewards.backfill()
+    assert stars(flow) == {"starter": 1} and flow.rewards.next_card_at() == 5
+
+
 def test_card_prompt_names_the_treat_and_nothing_personal():
     text = card_prompt(3, 150, "1 hour of TV", ["spelling", "capital letters"])
     assert "150 STARS" in text and "1 hour of TV" in text and "card #3" in text

@@ -107,6 +107,8 @@ class Rewards:
 
     def essay(self, essay_id: int) -> None:
         """Pay whatever this essay has earned so far. Safe to call at every stage."""
+        if essay_id <= int(self.store.get_setting("stars_after_essay") or 0):
+            return
         e = self.writing.essay(essay_id)
         if self.store.one("SELECT 1 FROM essay_plans WHERE essay_id = ?", (essay_id,)):
             self.give("plan", essay_id, PLAN, "Planned before writing")
@@ -166,6 +168,15 @@ class Rewards:
         """Pay finished pieces anything they are still owed."""
         for r in self.store.all("SELECT id FROM essays WHERE status = 'done' ORDER BY id"):
             self.essay(r["id"])
+
+    def restart(self) -> None:
+        """Start counting again from one starter star. Trophies stay: they come from the writing."""
+        last = self.store.one("SELECT COALESCE(MAX(id), 0) AS m FROM essays")["m"]
+        self.store.exec("DELETE FROM stars")
+        self.store.exec("DELETE FROM reward_cards")
+        self.store.set_setting("stars_after_essay", last)
+        self.give("starter", self.writing.local_date().isoformat(), 1,
+                  "Your starter star 🌟 for all the writing so far")
 
     # ---- trophies and cards -------------------------------------------------------------
 

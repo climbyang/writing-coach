@@ -23,7 +23,7 @@ HELP = """可用命令：
 /essay today 或 /essay 2027-02-10  查看当天作文全文
 /report  立即发送今天的日报
 /habits  孩子的检查单和各类错误的走势
-/reward  星星、奖杯和奖励卡；/reward 50 1 hour of free time 设置每几颗星一张卡和兑换内容；/reward 0 关闭
+/reward  星星、奖杯和奖励卡；/reward 50 1 hour of free time 设置每几颗星一张卡和兑换内容；/reward 0 关闭；/reward restart 清零重来（留一颗起步星，奖杯保留）
 /fav 你最喜欢的一句 | 想说的话  发给孩子，下次打开 iPad 时看到
 /pair  生成 iPad 配对链接（10 分钟内有效）"""
 
@@ -204,7 +204,9 @@ class TelegramApp:
             return Reply(report.habits_overview(self.parts.flow.habits.pieces()))
         if name == "reward":
             rewards = self.parts.flow.rewards
-            if arg:
+            if arg == "restart":
+                rewards.restart()
+            elif arg:
                 step, _, treat = arg.partition(" ")
                 if not step.isdigit():
                     raise ValueError("用法：/reward 50 1 hour of free time（0 为关闭）")
