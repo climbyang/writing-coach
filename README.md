@@ -132,7 +132,7 @@ To update later, push to the server's checkout and run `bash deploy/deploy.sh`. 
 | `/essay today` | Full text of the day's draft and rewrite |
 | `/report` | Today's report now |
 | `/habits` | The checklist, and each habit's count over recent pieces |
-| `/reward` | Stars, cards and trophies so far. `/reward 50 one hour of games` sets the step and the treat, `/reward 0` turns cards off |
+| `/reward` | Stars, cards and trophies so far. `/reward 50 one hour of games` sets the step and the treat, `/reward 0` turns cards off, `/reward restart` starts the count again from one starter star (trophies stay) |
 | `/fav sentence \| your comment` | Leave the child a note about a line you liked |
 | `/pair` | One-time pairing code and link for the tablet |
 
