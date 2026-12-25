@@ -9,7 +9,8 @@ from datetime import time
 from wcoach import plan, report, scan
 from wcoach.notify import Command, Reply
 from wcoach.rubric import GENRES
-from wcoach.writing import TIMER_PRESETS, parse
+from wcoach.moves import MASTER_AT
+from wcoach.writing import TIMER_PRESETS, iso, parse
 
 log = logging.getLogger(__name__)
 
@@ -22,6 +23,8 @@ HELP = """可用命令：
 /essay today 或 /essay 2027-02-10  查看当天作文全文
 /report  立即发送今天的日报
 /habits  孩子的检查单和各类错误的走势
+/reward  星星、奖杯和奖励卡；/reward 50 1 hour of free time 设置每几颗星一张卡和兑换内容；/reward 0 关闭
+/fav 你最喜欢的一句 | 想说的话  发给孩子，下次打开 iPad 时看到
 /pair  生成 iPad 配对链接（10 分钟内有效）"""
 
 GENRE_ALIASES = {"narrative": "narrative", "n": "narrative", "记叙文": "narrative",
@@ -101,8 +104,19 @@ class TelegramApp:
                 flow.assessment(e["id"], "revision"), exs,
                 report.habit_lines(flow.habits.pieces(), e["id"]), self._self_check(e),
                 None if found is None else
-                (len(found), len(scan.still_there(e["revision_text"] or "", found)))))
+                (len(found), len(scan.still_there(e["revision_text"] or "", found))),
+                self.parts.writing.plan_view(e["id"], e["genre"])["answers"],
+                self._move(e), flow.rewards.for_essay(e["id"])))
         return out
+
+    def _move(self, e: dict) -> tuple[str, bool, int, int] | None:
+        book = self.parts.flow.moves
+        before = book.ladder(e["genre"], before=e["id"])
+        drafts = book.drafts(e["genre"], through=e["id"])
+        if before.active is None or not drafts or drafts[-1][0] != e["id"]:
+            return None
+        shown = before.active.id in drafts[-1][1]
+        return before.active.zh, shown, before.count + shown, MASTER_AT
 
     def _self_check(self, e: dict) -> dict | None:
         r = self.parts.store.one("SELECT * FROM self_checks WHERE essay_id = ?", (e["id"],))
@@ -110,7 +124,7 @@ class TelegramApp:
             return None
         secs = (parse(e["submitted_at"]) - parse(r["opened_at"])).total_seconds()
         return {"seconds": max(0, int(secs)), "before": r["text_before"],
-                "after": e["draft_text"]}
+                "after": e["draft_text"], "caught": r["caught"]}
 
     def week_line(self) -> str:
         prog = self.parts.writing.week_progress()
@@ -119,7 +133,11 @@ class TelegramApp:
         return "本周：" + ("，".join(parts) if parts else "未安排")
 
     def daily_text(self, local_date: str) -> str | None:
-        return report.daily(local_date, self.summaries(local_date), self.week_line())
+        rewards = self.parts.flow.rewards
+        due = rewards.next_card_at()
+        stars = f"⭐ 累计 {rewards.total()} 颗星" + (f"，下一张奖励卡在 {due} 颗" if due else "")
+        return report.daily(local_date, self.summaries(local_date),
+                            f"{self.week_line()}\n{stars}")
 
     # ---- commands -----------------------------------------------------------------------
 
@@ -184,6 +202,25 @@ class TelegramApp:
             return Reply("\n\n".join(out))
         if name == "habits":
             return Reply(report.habits_overview(self.parts.flow.habits.pieces()))
+        if name == "reward":
+            rewards = self.parts.flow.rewards
+            if arg:
+                step, _, treat = arg.partition(" ")
+                if not step.isdigit():
+                    raise ValueError("用法：/reward 50 1 hour of free time（0 为关闭）")
+                rewards.set_plan(int(step), treat.strip() or None)
+                await rewards.issue_cards()
+            return Reply(rewards.status_zh())
+        if name == "fav":
+            quote, _, comment = arg.partition("|")
+            if not quote.strip():
+                raise ValueError("用法：/fav 你最喜欢的一句 | 想说的话")
+            last = self.parts.store.one("SELECT id, title FROM essays ORDER BY id DESC LIMIT 1")
+            self.parts.store.exec(
+                "INSERT INTO reader_notes(essay_id, quote, comment, created_at) "
+                "VALUES(?, ?, ?, ?)", (last["id"] if last else None, quote.strip()[:400],
+                                       comment.strip()[:400], iso(self.parts.clock())))
+            return Reply("✅ 已留言，孩子下次打开 iPad 时会看到。")
         if name == "report":
             text = self.daily_text(self.parts.writing.local_date().isoformat())
             return Reply(text or "今天还没有写作。")

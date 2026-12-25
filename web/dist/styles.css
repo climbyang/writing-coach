@@ -83,3 +83,11 @@ tr.up td { background: var(--good); }
 .check-item { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; min-height: 44px; cursor: pointer; }
 .check-item input { width: 26px; height: 26px; flex: none; margin: 2px 0 0; }
 .confirm { scroll-margin-top: 72px; }
+.star-bar { display: block; width: 100%; margin: 0 0 12px; padding: 10px 16px; border: 1px solid #f3d98b; border-radius: var(--radius);
+  background: #fff8e1; font-size: 1rem; color: var(--ink); text-align: center; cursor: pointer; min-height: 48px; }
+.card.stars { background: #fff8e1; border-color: #f3d98b; }
+.card.note { background: #fdf2f8; border-color: #f5c6dc; }
+.card.move { background: #f0fdf4; border-color: #bfe5cb; }
+.chips.left { justify-content: flex-start; }
+.flash-word { font-size: 3rem; font-weight: 700; letter-spacing: 0.04em; margin: 0.4em 0; }
+.word-input { width: 12em; letter-spacing: 0.08em; }

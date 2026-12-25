@@ -29,8 +29,9 @@ If kind is "mechanical", slips lists the errors of this one kind in the passage,
 - If not correct, say how many are left, and do not say which words they are.
 
 If kind is "thinking":
+- Judge one thing only: whether the changed passage now does what the task asked. Spelling, grammar, small words, repeated words and awkward phrasing never lower the verdict.
 - "correct": the changed passage really does what the task asked, in complete sentences. Accept any valid answer, even if it differs from what you imagined.
-- "partly_correct": a real improvement that misses part of the task, or leaves a sentence unfinished.
+- "partly_correct": a real improvement that still misses part of what the task asked, or leaves a sentence unfinished. Once previous_feedback shows the student has done what you asked for there, the answer is "correct": do not ask for a further, new improvement.
 - "try_again": the change does not address the task, makes no sense, or copies the example.
 
 For both kinds:

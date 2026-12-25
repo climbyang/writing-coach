@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 
+from wcoach.moves import MOVES
 from wcoach.rubric import CRITERIA
 
 
@@ -49,6 +50,9 @@ def reply(system: str, user: str) -> dict:
             {"skill": "explaining_why", "kind": "thinking", "quote": last,
              "why": "Tell the reader why this matters.", "goal": "Explain with 'because'."}],
         "fact_flags": [],
+        "moves": [{"id": m.id, "shown": "because" in last and i == 0,
+                   "quote": last if "because" in last and i == 0 else ""}
+                  for i, m in enumerate(MOVES[payload["genre"]])],
         "summary": "A solid start. Next, explain your ideas a bit more.",
         "parent_summary": "（模拟点评）结构完整，需要加强解释。",
     }

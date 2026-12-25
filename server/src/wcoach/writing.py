@@ -7,6 +7,7 @@ back instead of overwriting it.
 """
 from __future__ import annotations
 
+import json
 import random
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -16,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from wcoach.moves import PLAN, clean_plan
 from wcoach.rubric import GENRES, Genre
 from wcoach.schedule import Topic, pick_offers, remaining, week_start, writable_today
 from wcoach.store import Store
@@ -203,9 +205,12 @@ class WritingService:
             return {"mode": "done_today" if week_left else "week_done", "week": prog,
                     "last_essay_id": last["id"] if last else None}
         topics = self.offers(now)
+        written = {r["topic_id"]: r["day"] for r in self.store.all(
+            "SELECT topic_id, MAX(local_date) AS day FROM essays GROUP BY topic_id")}
         return {"mode": "offers", "week": prog, "timer_min": self.timer_min(),
                 "offers": [{"id": t.id, "genre": t.genre, "title": t.title,
-                            "prompt": t.prompt} for t in topics]}
+                            "prompt": t.prompt, "written_before": written.get(t.id)}
+                           for t in topics]}
 
     # ---- writing -----------------------------------------------------------------------
 
@@ -263,6 +268,25 @@ class WritingService:
             db.execute("UPDATE essays SET draft_text = ?, draft_rev = draft_rev + 1 "
                        "WHERE id = ?", (text, essay_id))
             return r["draft_rev"] + 1
+
+    def save_plan(self, essay_id: int, fields: object) -> list[str]:
+        """The few words jotted down before writing. Allowed only while writing."""
+        e = self.essay(essay_id)
+        if e["status"] != "writing":
+            raise Closed("writing time is over")
+        try:
+            answers = clean_plan(e["genre"], fields)
+        except ValueError as exc:
+            raise WritingError(str(exc)) from exc
+        self.store.exec(
+            "INSERT INTO essay_plans(essay_id, fields, saved_at) VALUES(?, ?, ?) "
+            "ON CONFLICT(essay_id) DO UPDATE SET fields = excluded.fields",
+            (essay_id, json.dumps(answers, ensure_ascii=False), iso(self.clock())))
+        return answers
+
+    def plan_view(self, essay_id: int, genre: str) -> dict:
+        r = self.store.one("SELECT fields FROM essay_plans WHERE essay_id = ?", (essay_id,))
+        return {"questions": list(PLAN[genre]), "answers": json.loads(r["fields"]) if r else None}
 
     def record_minute(self, essay_id: int, phase: str, minute: int, words: int,
                       paste_attempts: int, paste_chars: int) -> None:

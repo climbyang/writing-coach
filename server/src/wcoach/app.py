@@ -15,6 +15,7 @@ from wcoach.backup import backup_once
 from wcoach.auth import Auth
 from wcoach.config import Settings
 from wcoach.flow import Flow, FlowConfig
+from wcoach.habits import split_out_a_an
 from wcoach.http import build_app
 from wcoach.llm import DeepSeekProvider, MockProvider, Provider, UsageGuard
 from wcoach.store import Store
@@ -86,6 +87,8 @@ async def run(s: Settings, *, mock: bool = False) -> None:
         parts = build_parts(s, provider, notify)
         holder["store"] = parts.store
         parts.writing.sync_topics(load_bank(s.topics_file))
+        split_out_a_an(parts.store)
+        parts.flow.rewards.backfill()
         parts.flow.resume_pending()
         from wcoach.telegram_app import TelegramApp
         tg = TelegramApp(parts, notifier)
@@ -98,7 +101,8 @@ async def run(s: Settings, *, mock: bool = False) -> None:
                         s.backup_keep_days)
 
         tasks = [asyncio.create_task(server.serve()),
-                 asyncio.create_task(background(parts, [*tg.jobs(), nightly_backup]))]
+                 asyncio.create_task(background(
+                     parts, [*tg.jobs(), nightly_backup, parts.flow.rewards.issue_cards]))]
         if poll is not None:
             tasks.append(asyncio.create_task(poll(tg.handle)))
         log.info("writing coach listening on %s:%s (%s)", s.host, s.port,

@@ -43,6 +43,9 @@ class EssaySummary:
     habits: list[str] = field(default_factory=list)
     self_check: dict | None = None
     errors: tuple[int, int] | None = None  # found in the draft, still in the improved text
+    plan: list[str] | None = None
+    move: tuple[str, bool, int, int] | None = None  # name, shown, drafts showing it, needed
+    stars: list[dict] = field(default_factory=list)
 
 
 def _minutes_used(e: dict) -> int | None:
@@ -127,8 +130,9 @@ def habits_overview(pieces: list[Piece], last: int = 6) -> str:
 
 def self_check_line(c: dict) -> str:
     changes = word_changes(c["before"], c["after"])
-    return f"交卷前自查：{c['seconds'] // 60} 分 {c['seconds'] % 60} 秒，" + (
+    line = f"交卷前自查：{c['seconds'] // 60} 分 {c['seconds'] % 60} 秒，" + (
         "改了 " + "；".join(changes) if changes else "没有改动")
+    return line + (f"（自己抓到 {c['caught']} 处错误）" if c.get("caught") else "")
 
 
 def _exercise_line(i: int, x: ExerciseSummary) -> str:
@@ -159,6 +163,8 @@ def essay_block(s: EssaySummary) -> str:
                  f"{words} 词 · 尝试粘贴 {pastes} 次")
     for minute, added in bursts(s.minutes):
         lines.append(f"ℹ️ 第 {minute} 分钟字数增加 {added}，仅供参考，可以问问孩子。")
+    if s.plan:
+        lines.append("动笔前提纲：" + " ／ ".join(a or "（空）" for a in s.plan))
     if s.self_check:
         lines.append(self_check_line(s.self_check))
     lines.append(f"状态：{STATUS_ZH.get(e['status'], e['status'])}")
@@ -187,6 +193,10 @@ def essay_block(s: EssaySummary) -> str:
             lines.append(f"AI 小结：{s.draft['parent_summary']}")
         for f in s.draft.get("fact_flags") or []:
             lines.append(f"事实存疑：“{f['quote']}” — {f['comment']}")
+    if s.move:
+        name, shown, count, need = s.move
+        lines.append(f"写作招式「{name}」：初稿{'做到了 ✅' if shown else '还没做到'}"
+                     f"（累计 {count}/{need} 篇）")
     lines += s.habits
     if s.exercises:
         lines.append("订正练习：")
@@ -197,6 +207,9 @@ def essay_block(s: EssaySummary) -> str:
         lines.append(f"共求助 {helps} 次。")
     if s.errors and e.get("revision_submitted_at"):
         lines.append(f"初稿共找到 {s.errors[0]} 处规则类错误，订正后还剩 {s.errors[1]} 处。")
+    if s.stars:
+        lines.append(f"本篇得星 {sum(x['n'] for x in s.stars)} 颗：" + "；".join(
+            f"{x['note']} +{x['n']}" for x in s.stars))
     return "\n".join(lines)
 
 

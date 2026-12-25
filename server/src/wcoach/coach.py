@@ -19,9 +19,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
-COACH_PROMPT_VERSION = "coach-3"
+COACH_PROMPT_VERSION = "coach-4"
 MAX_HINT = 3
 SKIP_AFTER = 4          # failed attempts before skipping is offered
+THINKING_ENOUGH = 3     # real improvements to a thinking exercise that finish it
 MAX_ATTEMPT_CHARS = 4000
 MIN_KEPT = 0.6           # an attempt shorter than this share of the passage lost text
 VERDICTS = ("correct", "partly_correct", "try_again")
@@ -44,6 +45,8 @@ def on_attempt(s: ExerciseState, verdict: str) -> ExerciseState:
         raise ValueError("exercise is finished")
     attempts = s.attempts + 1
     if verdict == "correct":
+        return replace(s, attempts=attempts, status="done")
+    if s.kind == "thinking" and verdict == "partly_correct" and attempts >= THINKING_ENOUGH:
         return replace(s, attempts=attempts, status="done")
     status = "offer_skip" if attempts >= SKIP_AFTER else "active"
     return replace(s, attempts=attempts, status=status)

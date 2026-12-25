@@ -19,11 +19,14 @@ from wcoach import coach, plan, scan, schemas
 from wcoach.assess import Assessment, AssessInvalid, build_request, consensus, validate
 from wcoach.llm import LLMBadReply, LLMError, Provider, UsageGuard
 from wcoach.habits import HABITS, HabitBook
+from wcoach.moves import MoveBook
 from wcoach.passages import follow
 from wcoach.redact import redact, restore_obj
 from wcoach.report import same_text
+from wcoach.rewards import Rewards
 from wcoach.rubric import CRITERIA
 from wcoach.store import Store
+from wcoach.words import WordBook
 from wcoach.writing import (MAX_CHARS, Closed, Conflict, NotAllowed, NotFound, WritingError,
                             WritingService, iso)
 
@@ -36,6 +39,7 @@ Notify = Callable[[str], Awaitable[None]]
 ASSESS_TRIES = 3
 SCAN_TRIES = 2
 BACKFILL_MAX = 10  # earlier pieces scanned after a restart, newest first
+HISTORY = 6        # earlier drafts whose feedback the marker is told about
 
 
 class TeacherBusy(WritingError):
@@ -74,6 +78,10 @@ class Flow:
         self.notify = notify
         self.clock = clock
         self.habits = HabitBook(store)
+        self.moves = MoveBook(store)
+        self.words = WordBook(store, writing.local_date)
+        self.rewards = Rewards(store, writing, self.habits, self.moves, self.words, notify,
+                               clock)
         self._tasks: set[asyncio.Task] = set()
         self._running: set[int] = set()
 
@@ -147,18 +155,23 @@ class Flow:
         try:
             if version == "revision" and self._reuse_unchanged(e):
                 self._set_status(essay_id, ok_status, None)
+                await self._reward(essay_id)
                 return
             errors: list[scan.Error] | None = None
+            focus = self.moves.goal(e["genre"], before=essay_id)
             if version == "draft":
-                marked, errors = await asyncio.gather(
-                    self._assess(e, text), self._scan(essay_id, text), return_exceptions=True)
-                if isinstance(marked, BaseException):
-                    raise marked
-                if isinstance(errors, BaseException):
-                    raise errors
+                unchecked = self._before_self_check(essay_id, text)
+                marked, errors, earlier = await asyncio.gather(
+                    self._assess(e, text), self._scan(essay_id, text),
+                    self._scan(essay_id, unchecked) if unchecked else _nothing(),
+                    return_exceptions=True)
+                for r in (marked, errors, earlier):
+                    if isinstance(r, BaseException):
+                        raise r
                 assessment = marked
             else:
                 assessment = await self._assess(e, text)
+            cards = {c["word"] for c in self.words.cards()}
             with self.store.tx() as db:
                 db.execute(
                     "INSERT INTO assessments(essay_id, version, model, prompt_version, "
@@ -175,12 +188,17 @@ class Flow:
                 if version == "draft":
                     if errors is not None:
                         self._store_scan(db, essay_id, text, errors)
+                    if unchecked is None or (errors is not None and earlier is not None):
+                        db.execute("UPDATE self_checks SET caught = ? WHERE essay_id = ?",
+                                   (scan.caught(earlier, errors, text) if unchecked else 0,
+                                    essay_id))
                     # Corrections go straight into a copy; the draft itself never changes.
                     db.execute("UPDATE essays SET revision_text = draft_text, "
                                "revision_rev = 0 WHERE id = ?", (essay_id,))
                     db.execute("DELETE FROM exercises WHERE essay_id = ?", (essay_id,))
                     todo = plan.plan(text, assessment.priorities, errors,
-                                     self.habits.shown_habits(e["genre"], before=essay_id))
+                                     self.habits.shown_habits(e["genre"], before=essay_id),
+                                     focus["id"] if focus else "")
                     for seq, p in enumerate(todo, start=1):
                         db.execute(
                             "INSERT INTO exercises(essay_id, seq, skill, kind, quote, why, "
@@ -191,8 +209,12 @@ class Flow:
                              p.habit, *p.span, json.dumps(p.targets, ensure_ascii=False),
                              text[p.span[0]:p.span[1]]))
             if version == "draft":
+                if errors is not None:
+                    self.rewards.words_learned(self.words.after_draft(
+                        text, [x.fix for x in errors if x.habit == "spelling"], cards))
                 await self._open_all(essay_id)
             self._set_status(essay_id, ok_status, None)
+            await self._reward(essay_id)
         except Exception as exc:  # any failure must leave a retryable state, never "assessing"
             known = isinstance(exc, (LLMError, AssessInvalid))
             if isinstance(exc, LLMError):
@@ -206,6 +228,29 @@ class Flow:
             self._set_status(essay_id, fail_status, reason)
             await self.notify(f"⚠️ 作文 #{essay_id}《{e['title']}》AI 点评失败：{reason}。"
                               "孩子的作文已保存，可在 iPad 上点“重试”。")
+
+    async def _reward(self, essay_id: int) -> None:
+        """Stars are a bonus: trouble here must never cost the child their feedback."""
+        try:
+            self.rewards.essay(essay_id)
+            await self.rewards.issue_cards()
+        except Exception:
+            log.exception("rewards for essay %s failed", essay_id)
+
+    def _before_self_check(self, essay_id: int, text: str) -> str | None:
+        """The draft as it stood before the self-check, if the check changed any words."""
+        r = self.store.one("SELECT text_before FROM self_checks WHERE essay_id = ?",
+                           (essay_id,))
+        return r["text_before"] if r and r["text_before"].split() != text.split() else None
+
+    def _earlier(self, essay_id: int) -> dict:
+        """What recent feedback praised and asked for, so the marker does not repeat itself."""
+        rows = [json.loads(r["result_json"]) for r in self.store.all(
+            "SELECT result_json FROM assessments WHERE version = 'draft' AND essay_id < ? "
+            "ORDER BY essay_id DESC LIMIT ?", (essay_id, HISTORY))]
+        skills = Counter(p["skill"] for a in rows for p in a["priorities"])
+        return {"praised": [s["comment"][:200] for a in rows[:3] for s in a["strengths"]],
+                "worked_on": [{"skill": k, "times": n} for k, n in skills.most_common(8)]}
 
     def _reuse_unchanged(self, e: dict) -> bool:
         """Marking the same text twice only measures the marker's noise, so a revision
@@ -234,8 +279,10 @@ class Flow:
         return consensus(runs)
 
     async def _assess_once(self, e: dict, text: str) -> Assessment:
+        focus = self.moves.goal(e["genre"], before=e["id"])
         system, user = build_request(e["genre"], self.cfg.year_target, e["title"],
-                                     e["prompt"], text)
+                                     e["prompt"], text, focus["id"] if focus else "",
+                                     self._earlier(e["id"]))
         last: Exception | None = None
         for _ in range(ASSESS_TRIES):  # ask again on a malformed reply
             try:
@@ -571,6 +618,19 @@ class Flow:
         out["exercises"] = [self.exercise_view(r["id"]) for r in self.store.all(
             "SELECT id FROM exercises WHERE essay_id = ? ORDER BY seq", (essay_id,))]
         out["checklist"] = self.habits.checklist(e["genre"], before=essay_id)
+        out["goal"] = self.moves.goal(e["genre"], before=essay_id)
+        out["plan"] = self.writing.plan_view(essay_id, e["genre"])
+        out["stars"] = self.rewards.for_essay(essay_id)
+        sc = self.store.one("SELECT caught FROM self_checks WHERE essay_id = ?", (essay_id,))
+        found = self.habits.errors(essay_id)
+        if sc and sc["caught"] is not None and found is not None:
+            out["caught"] = {"n": sc["caught"], "of": sc["caught"] + len(found)}
+        old = self.store.one(
+            "SELECT local_date, draft_text, revision_text FROM essays WHERE topic_id = ? AND "
+            "id < ? AND status = 'done' ORDER BY id DESC LIMIT 1", (e["topic_id"], essay_id))
+        if old and e["status"] == "done":
+            out["previous"] = {"local_date": old["local_date"],
+                               "text": old["revision_text"] or old["draft_text"]}
         if e["status"] == "revising":
             out["left"] = self._left(essay_id, e["revision_text"] or "")
         if out["draft"] and out["revision"]:
@@ -583,6 +643,10 @@ class Flow:
         counts = Counter(x["habit"] for x in scan.still_there(
             text, self.habits.errors(essay_id) or []))
         return [{"label": HABITS[h].label, "n": n} for h, n in counts.most_common(3)]
+
+
+async def _nothing() -> None:
+    return None
 
 
 def compare(first: dict, second: dict) -> dict:

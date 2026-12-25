@@ -113,5 +113,14 @@ def still_there(text: str, errors: list[dict]) -> list[dict]:
     return out
 
 
+def caught(before: list[Error], after: list[Error], text: str) -> int:
+    """How many slips the child fixed alone between two versions of a draft: the slip's
+    words must be gone from text, and the later scan must have found fewer slips, so that
+    rewording around a slip, or a scan that wavers, does not count."""
+    gone = len(before) - len(still_there(text, [{"habit": e.habit, "quote": e.quote}
+                                                for e in before]))
+    return max(0, min(gone, len(before) - len(after)))
+
+
 def has_speech(text: str) -> bool:
     return sum(text.count(c) for c in '"“”') >= 2

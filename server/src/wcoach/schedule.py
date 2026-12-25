@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from wcoach.rubric import GENRES, Genre
 
 # A topic used within this many days is avoided while fresher ones exist.
-RECENT_DAYS = 60
+RECENT_DAYS = 90
 
 
 @dataclass(frozen=True)

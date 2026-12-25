@@ -12,10 +12,11 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from statistics import median_low
 
+from wcoach.moves import MOVES
 from wcoach.rubric import CRITERIA, RUBRIC_VERSION, Genre, Total, total
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
-ASSESSOR_PROMPT_VERSION = "assessor-3"
+ASSESSOR_PROMPT_VERSION = "assessor-4"
 MAX_PRIORITIES = 3
 KINDS = ("mechanical", "thinking")
 
@@ -61,6 +62,15 @@ class Priority:
 
 
 @dataclass
+class MoveResult:
+    id: str
+    shown: bool
+    quote: str = ""
+    start: int = 0
+    end: int = 0
+
+
+@dataclass
 class Assessment:
     genre: str
     criteria: list[CriterionResult]
@@ -74,6 +84,7 @@ class Assessment:
     rubric_version: str = RUBRIC_VERSION
     prompt_version: str = ASSESSOR_PROMPT_VERSION
     samples: list[int] = field(default_factory=list)  # each marker's own total
+    moves: list[MoveResult] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -137,13 +148,18 @@ def assessor_system() -> str:
 
 
 def build_request(genre: Genre, year_target: int, title: str, prompt: str,
-                  essay_text: str) -> tuple[str, str]:
+                  essay_text: str, focus_move: str = "",
+                  earlier: dict | None = None) -> tuple[str, str]:
+    """earlier is what recent feedback already said, so this feedback can say something new."""
     payload = {
         "genre": genre,
         "target_year": year_target,
         "task_title": title,
         "task_prompt": prompt,
         "criteria": [{"id": c.id, "label": c.label, "max": c.max} for c in CRITERIA[genre]],
+        "moves": [{"id": m.id, "looks_like": m.looks_like} for m in MOVES[genre]],
+        "focus_move": focus_move,
+        "earlier": earlier or {"praised": [], "worked_on": []},
         "essay": essay_text,
     }
     return assessor_system(), json.dumps(payload, ensure_ascii=False)
@@ -235,12 +251,21 @@ def validate(raw: dict, genre: Genre, essay: str) -> Assessment:
     facts = [n for n in (_note(f, essay, "note", invalid, "fact")
                          for f in _list(raw.get("fact_flags"))[:2]) if n]
 
+    moves: list[MoveResult] = []
+    claimed = {m.get("id"): m for m in _list(raw.get("moves")) if isinstance(m, dict)}
+    for m in MOVES[genre]:
+        item = claimed.get(m.id) or {}
+        # A move counts only with the sentence that shows it.
+        span = find_quote(essay, _str(item.get("quote"))) if item.get("shown") is True else None
+        moves.append(MoveResult(m.id, True, essay[span[0]:span[1]], *span) if span
+                     else MoveResult(m.id, False))
+
     levels = {r.id: r.level for r in results}
     return Assessment(
         genre=genre, criteria=results, strengths=strengths, priorities=priorities,
         fact_flags=facts, summary=_str(raw.get("summary")),
         parent_summary=_str(raw.get("parent_summary"), 1200), invalid=invalid,
-        total=total(genre, levels),
+        total=total(genre, levels), moves=moves,
     )
 
 
@@ -265,6 +290,11 @@ def consensus(runs: list[Assessment]) -> Assessment:
             if own.level != level:
                 own = next(c for c in rated if c.level == level)
         criteria.append(own)
-    return replace(base, criteria=criteria,
+    moves: list[MoveResult] = []
+    for i, own in enumerate(base.moves):
+        showing = [r.moves[i] for r in runs if r.moves[i].shown]
+        moves.append((own if own.shown else showing[0]) if 2 * len(showing) > len(runs)
+                     else MoveResult(own.id, False))
+    return replace(base, criteria=criteria, moves=moves,
                    total=total(base.genre, {c.id: c.level for c in criteria}),
                    samples=[r.total.score for r in scored])

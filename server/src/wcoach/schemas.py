@@ -6,6 +6,7 @@ type or array lengths, so "not assessable" is level -1 and counts are checked in
 from __future__ import annotations
 
 from wcoach.habits import HABITS
+from wcoach.moves import MOVES
 from wcoach.rubric import CRITERIA, Genre
 
 _TEXT = {"type": "string"}
@@ -34,6 +35,8 @@ def assessment(genre: Genre) -> dict:
         priorities=_list(_obj(skill=_TEXT, kind=_one_of("mechanical", "thinking"), quote=_TEXT,
                               why=_TEXT, goal=_TEXT)),
         fact_flags=_list(_obj(quote=_TEXT, note=_TEXT)),
+        moves=_list(_obj(id=_one_of(*(m.id for m in MOVES[genre])), shown={"type": "boolean"},
+                         quote=_TEXT)),
         summary=_TEXT, parent_summary=_TEXT)
 
 

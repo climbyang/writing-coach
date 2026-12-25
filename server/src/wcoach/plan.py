@@ -29,9 +29,10 @@ class Planned:
 
 
 def plan(text: str, priorities: list[Priority], errors: list[Error] | None,
-         watch: list[str]) -> list[Planned]:
-    """At most two rule exercises, watched habits first, then one thinking exercise. It goes
-    last, so that earlier fixes can never remove what a rule exercise asks for."""
+         watch: list[str], focus: str = "") -> list[Planned]:
+    """At most two rule exercises, watched habits first, then one thinking exercise, on the
+    writer's move being practised (focus) when the marker asked for it. It goes last, so
+    that earlier fixes can never remove what a rule exercise asks for."""
     if errors is None:  # the scan failed: fall back on what the marker noticed
         errors = [Error(h, p.quote, "", p.start, p.end) for p in priorities
                   if p.kind == "mechanical" and (h := habit_for_skill(p.skill))]
@@ -57,7 +58,8 @@ def plan(text: str, priorities: list[Priority], errors: list[Error] | None,
         out.append(Planned("mechanical", hid, hid, inside[0].quote, h.rule, h.label, win,
                            [{"quote": e.quote, "fix": e.fix} for e in inside]))
 
-    thinking = [p for p in priorities if p.kind == "thinking"]
+    thinking = sorted((p for p in priorities if p.kind == "thinking"),
+                      key=lambda p: p.skill != focus)
     if not out and not thinking:
         thinking = priorities
     for p in thinking[:MAX_THINKING if out else 2]:

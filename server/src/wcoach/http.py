@@ -129,10 +129,44 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
 
     async def today(request: Request) -> Any:
         out = writing.today()
-        if flow is not None and out["mode"] == "offers":
+        if flow is None:
+            return out
+        if out["mode"] == "offers":
             for o in out["offers"]:
                 o["checklist"] = flow.habits.checklist(o["genre"])
+                o["goal"] = flow.moves.goal(o["genre"])
+            out["warmup"] = flow.words.warmup()
+        out["stars"] = flow.rewards.total()
+        out["next_card_at"] = flow.rewards.next_card_at()
+        out["notes"] = [dict(r) for r in flow.store.all(
+            "SELECT id, quote, comment FROM reader_notes WHERE seen_at IS NULL ORDER BY id")]
         return out
+
+    async def progress(request: Request) -> Any:
+        return need_flow().rewards.summary()
+
+    async def warmup(request: Request) -> Any:
+        f = need_flow()
+        answers = (await json_body(request)).get("answers")
+        if not isinstance(answers, list) or len(answers) > 20 or not all(
+                isinstance(a, dict) and isinstance(a.get("word"), str)
+                and isinstance(a.get("typed"), str) for a in answers):
+            raise BadRequest("answers must be a list of {word, typed}")
+        result = f.words.record([(a["word"][:60], a["typed"][:60]) for a in answers])
+        if result["results"]:
+            f.rewards.warmup(result["learned"])
+            await f.rewards.issue_cards()
+        return {**result, "stars": f.rewards.total()}
+
+    async def note_seen(request: Request) -> Any:
+        need_flow().store.exec(
+            "UPDATE reader_notes SET seen_at = ? WHERE id = ? AND seen_at IS NULL",
+            (clock().isoformat(timespec="seconds"), int(request.path_params["note_id"])))
+        return {"ok": True}
+
+    async def save_plan(request: Request) -> Any:
+        body = await json_body(request)
+        return {"answers": writing.save_plan(essay_id(request), body.get("fields"))}
 
     async def start(request: Request) -> Any:
         body = await json_body(request)
@@ -231,7 +265,11 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
         Route("/api/today", guard(today)),
         Route("/api/essays", guard(start), methods=["POST"]),
         Route("/api/essays/{essay_id:int}", guard(get_essay)),
+        Route("/api/progress", guard(progress)),
+        Route("/api/warmup", guard(warmup), methods=["POST"]),
+        Route("/api/notes/{note_id:int}/seen", guard(note_seen), methods=["POST"]),
         Route("/api/essays/{essay_id:int}/draft", guard(save_draft), methods=["PUT"]),
+        Route("/api/essays/{essay_id:int}/plan", guard(save_plan), methods=["PUT"]),
         Route("/api/essays/{essay_id:int}/minutes", guard(minutes), methods=["POST"]),
         Route("/api/essays/{essay_id:int}/self-check", guard(self_check), methods=["POST"]),
         Route("/api/essays/{essay_id:int}/submit", guard(submit), methods=["POST"]),

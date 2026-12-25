@@ -79,6 +79,26 @@ CREATE INDEX IF NOT EXISTS essay_errors_essay ON essay_errors(essay_id);
 CREATE TABLE IF NOT EXISTS self_checks (
     essay_id INTEGER PRIMARY KEY, opened_at TEXT NOT NULL, text_before TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS essay_plans (
+    essay_id INTEGER PRIMARY KEY, fields TEXT NOT NULL, saved_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stars (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ref TEXT NOT NULL,
+    n INTEGER NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE (kind, ref)
+);
+CREATE TABLE IF NOT EXISTS reward_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, stars_at INTEGER NOT NULL, reward TEXT NOT NULL,
+    created_at TEXT NOT NULL, sent_at TEXT
+);
+CREATE TABLE IF NOT EXISTS word_practice (
+    word TEXT PRIMARY KEY, streak INTEGER NOT NULL DEFAULT 0, last_day TEXT,
+    mastered_at TEXT
+);
+CREATE TABLE IF NOT EXISTS reader_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, essay_id INTEGER, quote TEXT NOT NULL,
+    comment TEXT NOT NULL, created_at TEXT NOT NULL, seen_at TEXT
+);
 """
 
 # Columns added after the first release; CREATE TABLE IF NOT EXISTS never alters a table.
@@ -89,6 +109,7 @@ ADDED_COLUMNS = {
         "targets": "TEXT NOT NULL DEFAULT '[]'",
         "passage": "TEXT NOT NULL DEFAULT ''",           # the child's words before editing
     },
+    "self_checks": {"caught": "INTEGER"},  # slips the child fixed alone; NULL = not counted
 }
 
 

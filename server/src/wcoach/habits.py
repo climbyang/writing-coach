@@ -88,13 +88,21 @@ _ALL = (
           "enough. “Than” compares.",
           "The soup was to hot, hotter then the tea.",
           "The soup was too hot, hotter than the tea."),
-    Habit("small_words", "small words (a, the, in, to)", "小词与单复数",
+    Habit("a_an", "a or an", "a / an",
+          "“a” before a vowel sound or “an” before a consonant sound",
+          "Stop at every “a” and “an”. Say the next word aloud: does it start with a vowel "
+          "sound?",
+          "Use “an” before a vowel sound (a, e, i, o, u) and “a” before any other sound.",
+          "We saw a owl and an fox near a old shed.",
+          "We saw an owl and a fox near an old shed."),
+    Habit("small_words", "small words (the, in, to)", "小词与单复数",
           "a missing, extra or wrong article or preposition, or a noun in the wrong singular "
-          "or plural form",
+          "or plural form. Not a/an before a vowel or consonant sound (that is a_an)",
           "Read slowly with your finger under each word. Is a small word missing, extra or "
           "wrong?",
-          "Use “an” before a vowel sound, and an “s” when there is more than one.",
-          "I ate a apple and two sandwich on lunch.",
+          "Small words like “the”, “in” and “at” must be there and must fit. Add an “s” when "
+          "there is more than one.",
+          "I ate apple and two sandwich on lunch.",
           "I ate an apple and two sandwiches at lunch.", broad=True),
     Habit("pronouns", "he, she, it and they", "代词一致",
           "a pronoun that does not match the person or thing it stands for, or that switches "
@@ -199,6 +207,21 @@ def profile(pieces: list[Piece]) -> Profile:
         w.total = totals[h]
     return Profile(sorted(on.values(), key=lambda w: (
         HABITS[w.habit].broad, w.joined, -w.total)), retired)
+
+
+def is_a_an(quote: str, fix: str) -> bool:
+    """True when a correction swaps “a” and “an”."""
+    q, f = quote.lower().split(), fix.lower().split()
+    return len(q) == len(f) and any({a, b} == {"a", "an"} for a, b in zip(q, f))
+
+
+def split_out_a_an(store: Store) -> int:
+    """Errors recorded as small_words before a_an existed move to it. Safe to repeat."""
+    rows = store.all("SELECT id, quote, fix FROM essay_errors WHERE habit = 'small_words'")
+    ids = [r["id"] for r in rows if is_a_an(r["quote"], r["fix"])]
+    for i in ids:
+        store.exec("UPDATE essay_errors SET habit = 'a_an' WHERE id = ?", (i,))
+    return len(ids)
 
 
 # ---- stored history ---------------------------------------------------------------------

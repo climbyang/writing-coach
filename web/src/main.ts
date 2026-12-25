@@ -122,16 +122,44 @@ function weekChips(week: any): HTMLElement {
   return h("div", { class: "chips" }, h("span", { class: "muted" }, "This week: "), ...chips);
 }
 
+function starBar(t: any): HTMLElement {
+  const left = t.next_card_at ? t.next_card_at - t.stars : 0;
+  return h("button", { class: "star-bar", onclick: () => void progressView() },
+    h("strong", {}, `⭐ ${t.stars ?? 0}`),
+    left > 0 ? ` · ${left} more for your next reward card` : "",
+    h("span", { class: "muted" }, " · My trophies ›"));
+}
+
+function noteCards(t: any): HTMLElement[] {
+  return ((t.notes ?? []) as any[]).map((n) => {
+    const card = h("div", { class: "card note" }, h("h3", {}, "A reader loved this 💛"),
+      h("p", {}, h("q", {}, n.quote)), n.comment ? h("p", {}, n.comment) : null,
+      h("button", { class: "btn secondary", onclick: async () => {
+        await safeApi("POST", `/api/notes/${n.id}/seen`);
+        card.remove();
+      } }, "Thanks!"));
+    return card;
+  });
+}
+
 function offersView(t: any): void {
   const cards = t.offers.map((o: any) => h("article", { class: "card topic" },
     h("div", { class: "genre" }, GENRE_LABEL[o.genre]),
     h("h3", {}, o.title),
     h("p", { class: "prompt" }, o.prompt),
+    o.written_before ? h("p", { class: "muted small" },
+      `✍️ You wrote this on ${o.written_before}. Write it again and see how much better you can make it.`) : null,
     h("button", { class: "btn", onclick: () => confirmStart(o, t.timer_min, o.checklist ?? []) },
       `Choose this one`)));
+  const warm = (t.warmup ?? []) as string[];
   mount(header("Today's writing"),
     h("main", {},
+      starBar(t),
+      ...noteCards(t),
       weekChips(t.week),
+      warm.length ? h("div", { class: "card goals" }, h("h3", {}, "Warm up first ✏️"),
+        h("p", {}, `${warm.length} of your own spelling words. It takes two minutes and earns a star.`),
+        h("button", { class: "btn secondary", onclick: () => warmupView(warm) }, "Start the warm-up")) : null,
       h("p", { class: "lead" }, `Pick one topic. You'll have ${t.timer_min} minutes, just like a real test. Show what you can do! 🌟`),
       h("div", { class: "cards" }, ...cards)));
 }
@@ -140,6 +168,15 @@ function offersView(t: any): void {
 
 function checkText(c: any): string {
   return c.words.length ? `${c.check} Words to watch: ${c.words.join(", ")}.` : c.check;
+}
+
+function moveCard(goal: any): HTMLElement | null {
+  if (!goal) return null;
+  return h("div", { class: "card move" }, h("h3", {}, `Writer's move: ${goal.label} ✨`),
+    h("p", {}, goal.tip),
+    h("p", { class: "example" }, "Plain: ", goal.weak, h("br"), "Stronger: ", goal.strong),
+    h("p", { class: "muted small" },
+      `Show this move in ${goal.need} pieces to win its trophy. So far: ${goal.count} of ${goal.need}.`));
 }
 
 function goalsCard(checklist: any[]): HTMLElement | null {
@@ -153,7 +190,37 @@ function goalsCard(checklist: any[]): HTMLElement | null {
 // Reading back takes time, so handing in opens only after this long.
 const CHECK_SECONDS = 60;
 
-function selfCheck(checklist: any[], onHandIn: () => void): HTMLElement {
+/** Reads the child's own words aloud: missing and wrong words are easier to hear than see. */
+function listenButton(getText: () => string): HTMLElement | null {
+  const synth = window.speechSynthesis;
+  if (!synth || typeof SpeechSynthesisUtterance === "undefined") return null;
+  const idle = "🔊 Listen to my writing";
+  const btn = h("button", { class: "btn secondary" }, idle) as HTMLButtonElement;
+  let queue: SpeechSynthesisUtterance[] = [];  // kept so iOS does not drop them mid-speech
+  const stop = () => {
+    synth.cancel();
+    queue = [];
+    btn.textContent = idle;
+  };
+  btn.onclick = () => {
+    if (queue.length) return stop();
+    const parts = getText().match(/[^.!?\n]+[.!?"”’')]*/g) ?? [];
+    queue = parts.map((p) => p.trim()).filter(Boolean).map((p) => {
+      const u = new SpeechSynthesisUtterance(p);
+      u.lang = "en-AU";
+      u.rate = 0.85;
+      return u;
+    });
+    if (!queue.length) return;
+    queue[queue.length - 1].onend = stop;
+    btn.textContent = "⏹ Stop";
+    queue.forEach((u) => synth.speak(u));
+  };
+  cleanups.push(() => synth.cancel());
+  return h("div", { class: "row" }, btn);
+}
+
+function selfCheck(checklist: any[], getText: () => string, onHandIn: () => void): HTMLElement {
   const boxes = checklist.map(() => h("input", { type: "checkbox" }) as HTMLInputElement);
   const btn = h("button", { class: "btn", disabled: true, onclick: onHandIn }, "Hand in") as HTMLButtonElement;
   const opened = Date.now();
@@ -167,7 +234,8 @@ function selfCheck(checklist: any[], onHandIn: () => void): HTMLElement {
   refresh();
   return h("div", { class: "self-check" },
     h("h3", {}, "Check your writing first 🔍"),
-    h("p", {}, "Read it again from the start. Fix what you find in your writing, then tick each one."),
+    h("p", {}, "Listen to it or read it again from the start. Fix what you find in your writing, then tick each one. Every slip you catch yourself earns a star."),
+    listenButton(getText),
     ...checklist.map((c: any, i: number) => h("label", { class: "check-item" }, boxes[i],
       h("span", {}, h("strong", {}, c.label), ` — ${checkText(c)}`))),
     h("div", { class: "row" }, btn));
@@ -178,6 +246,7 @@ function confirmStart(o: any, minutes: number, checklist: any[]): void {
     h("div", { class: "genre" }, GENRE_LABEL[o.genre]),
     h("h2", {}, o.title),
     h("p", { class: "prompt big" }, o.prompt),
+    moveCard(o.goal) ?? "",
     goalsCard(checklist) ?? "",
     h("p", { class: "lead" }, `The timer starts when you press Start and keeps going even if the iPad goes to sleep. You have ${minutes} minutes.`),
     h("div", { class: "row" },
@@ -265,7 +334,7 @@ async function writeView(id: number): Promise<void> {
         checkNote.hidden = ok;
         if (!ok) return;
         submitBtn.hidden = true;
-        confirmBox.replaceChildren(selfCheck(checklist, () => void finish(false)));
+        confirmBox.replaceChildren(selfCheck(checklist, () => editor.textarea.value, () => void finish(false)));
         confirmBox.hidden = false;
       }
       return confirmBox.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -282,18 +351,58 @@ async function writeView(id: number): Promise<void> {
   const checkNote = h("p", { class: "status", hidden: true },
     "Couldn't save just now. Your writing is safe on this iPad. Check the Wi-Fi, then press the button again.");
 
+  const questions = (v.plan?.questions ?? []) as string[];
+  const writingPart = h("div", {}, confirmBox, editor.el, checkNote, h("div", { class: "row end" }, submitBtn));
+  const planBox = h("div", {});
+  const showPlan = (answers: string[]) => planBox.replaceChildren(h("details", { class: "task" },
+    h("summary", {}, "My plan"),
+    ...questions.map((q, i) => h("p", {}, h("strong", {}, `${q} `), answers[i] ?? ""))));
+  if (v.plan?.answers) {
+    showPlan(v.plan.answers);
+  } else if (questions.length && !e.draft_text.trim()) {
+    writingPart.hidden = true;
+    const key = `wc:plan:${id}`;
+    let kept: string[] = [];
+    try { kept = JSON.parse(sessionStorage.getItem(key) ?? "[]"); } catch { kept = []; }
+    const inputs = questions.map((_, i) => {
+      const box = h("textarea", { class: "attempt-box", rows: 2 }) as HTMLTextAreaElement;
+      box.value = kept[i] ?? "";
+      return box;
+    });
+    const go = h("button", { class: "btn", disabled: true }, "Start writing ✏️") as HTMLButtonElement;
+    const ready = () => {
+      go.disabled = !inputs.every((b) => b.value.trim().length >= 2);
+      sessionStorage.setItem(key, JSON.stringify(inputs.map((b) => b.value)));
+    };
+    inputs.forEach((b) => b.addEventListener("input", ready));
+    ready();
+    go.onclick = async () => {
+      go.disabled = true;
+      const answers = inputs.map((b) => b.value.trim());
+      const saved = await safeApi("PUT", `/api/essays/${id}/plan`, { fields: answers });
+      if (saved.ok) sessionStorage.removeItem(key);
+      showPlan(answers);
+      writingPart.hidden = false;
+      editor.textarea.focus();
+    };
+    planBox.replaceChildren(h("div", { class: "card goals" },
+      h("h3", {}, "Plan first — about 4 minutes 🗺️"),
+      h("p", {}, "Just a few words for each. Good writers think before they write, and a plan earns a star."),
+      ...questions.flatMap((q, i) => [h("p", { class: "editor-label" }, q), inputs[i]]),
+      h("div", { class: "row end" }, go)));
+  }
+
   mount(
     header(e.title, saveState, words, timer),
     h("main", { class: "write" },
       h("details", { class: "task", open: true },
         h("summary", {}, `${GENRE_LABEL[e.genre]} · the task`),
         h("p", { class: "prompt" }, e.prompt)),
+      v.goal ? h("p", { class: "muted small" }, `✨ Writer's move: ${v.goal.label}. ${v.goal.tip}`) : null,
       checklist.length ? h("p", { class: "muted small" }, `🎯 Goals: ${checklist.map((c) => c.label).join(" · ")}. Leave about 5 minutes to check.`) : null,
-      confirmBox,
-      editor.el,
-      checkNote,
-      h("div", { class: "row end" }, submitBtn)));
-  editor.textarea.focus();
+      planBox,
+      writingPart));
+  if (!writingPart.hidden) editor.textarea.focus();
 }
 
 // ---- waiting / failure ---------------------------------------------------------------
@@ -325,6 +434,37 @@ function scoreBlock(a: any): HTMLElement {
     h("table", {}, ...rows));
 }
 
+function moveLine(v: any): HTMLElement | null {
+  const got = v.goal && (v.draft?.moves ?? []).find((m: any) => m.id === v.goal.id);
+  if (!got) return null;
+  return got.shown
+    ? h("p", {}, h("strong", {}, `✨ Writer's move — ${v.goal.label}: you did it! `), h("q", {}, got.quote))
+    : h("p", {}, h("strong", {}, `✨ Writer's move — ${v.goal.label}: `), "not yet in this piece. You'll practise it below.");
+}
+
+function caughtLine(v: any): HTMLElement | null {
+  const c = v.caught;
+  if (!c || !c.of) return null;
+  return h("p", {}, h("strong", {}, "🔍 Your own check: "), c.n
+    ? `you caught ${c.n} of ${c.of} slips yourself before handing in.`
+    : `${c.of} slips got past your check this time. Listening to your writing helps you catch them.`);
+}
+
+function starsBlock(v: any): HTMLElement | null {
+  const stars = (v.stars ?? []) as any[];
+  if (!stars.length) return null;
+  const sum = stars.reduce((n, s) => n + s.n, 0);
+  return h("section", { class: "card stars" }, h("h3", {}, `You earned ${sum} ⭐ for this piece`),
+    ...stars.map((s) => h("p", {}, `+${s.n}  ${s.note}`)),
+    h("button", { class: "btn secondary", onclick: () => void progressView() }, "My trophies"));
+}
+
+function previousBlock(v: any): HTMLElement | null {
+  if (!v.previous) return null;
+  return h("details", {}, h("summary", {}, `Compare with what you wrote on ${v.previous.local_date}`),
+    h("div", { class: "essay-text" }, v.previous.text));
+}
+
 function feedbackBlock(v: any, current: any): HTMLElement {
   const a = v.draft;
   const text: string = v.essay.revision_text ?? v.essay.draft_text;
@@ -332,7 +472,8 @@ function feedbackBlock(v: any, current: any): HTMLElement {
   return h("section", { class: "feedback" },
     h("p", { class: "lead" }, a.summary),
     h("div", { class: "card good" }, h("h3", {}, "What you did well 🌟"),
-      ...a.strengths.map((s: any) => h("p", {}, h("q", {}, s.quote), " — ", s.comment))),
+      ...a.strengths.map((s: any) => h("p", {}, h("q", {}, s.quote), " — ", s.comment)),
+      moveLine(v), caughtLine(v)),
     a.fact_flags.length ? h("div", { class: "card facts" }, h("h3", {}, "Let's check these facts 🔎"),
       ...a.fact_flags.map((f: any) => h("p", {}, h("q", {}, f.quote), " — ", f.comment))) : null,
     h("details", {}, h("summary", {}, "Show my whole piece"), highlighted(text, spans)),
@@ -504,11 +645,17 @@ async function doneView(t: any): Promise<void> {
   const weekDone = t.mode === "week_done";
   const parts: Node[] = [
     h("h2", {}, weekDone ? "This week's writing is all done! 🎉" : "Great work today! 🎉"),
+    starBar(t),
+    ...noteCards(t),
     weekChips(t.week),
   ];
   if (t.last_essay_id) {
     const r = await safeApi("GET", `/api/essays/${t.last_essay_id}`);
-    if (r.ok && r.data.compare) parts.push(compareBlock(r.data));
+    if (r.ok) {
+      for (const b of [starsBlock(r.data), r.data.compare ? compareBlock(r.data) : null, previousBlock(r.data)]) {
+        if (b) parts.push(b);
+      }
+    }
   }
   parts.push(h("p", { class: "lead" }, weekDone ? "Enjoy your break. See you next week!" : "See you next time!"));
   mount(h("main", { class: "center" }, ...parts));
@@ -518,7 +665,96 @@ async function compareView(id: number): Promise<void> {
   const r = await safeApi("GET", `/api/essays/${id}`);
   if (!r.ok || !r.data.compare) return route();
   mount(h("main", { class: "center" }, h("h2", {}, "Well done for improving your writing! 🎉"),
-    compareBlock(r.data), h("button", { class: "btn", onclick: route }, "Continue")));
+    starsBlock(r.data) ?? "", compareBlock(r.data), previousBlock(r.data) ?? "",
+    h("button", { class: "btn", onclick: route }, "Continue")));
+}
+
+// ---- spelling warm-up: look, cover, write, check -------------------------------------
+
+const LOOK_SECONDS = 5;
+
+function warmupView(words: string[]): void {
+  reset();
+  const answers: Array<{ word: string; typed: string }> = [];
+  const step = (i: number) => {
+    reset();
+    if (i >= words.length) return void finish();
+    const word = words[i];
+    const count = h("p", { class: "muted" }, `Word ${i + 1} of ${words.length}`);
+    const cover = () => {
+      reset();
+      const input = h("input", { class: "code-input word-input", type: "text", autocomplete: "off",
+        spellcheck: false }) as HTMLInputElement;
+      input.setAttribute("autocorrect", "off");
+      input.setAttribute("autocapitalize", "off");
+      const next = () => {
+        if (!input.value.trim()) return;
+        answers.push({ word, typed: input.value });
+        step(i + 1);
+      };
+      input.addEventListener("keydown", (ev) => { if ((ev as KeyboardEvent).key === "Enter") next(); });
+      input.addEventListener("paste", (ev) => ev.preventDefault());
+      mount(h("main", { class: "center" }, count, h("h2", {}, "Now write it"),
+        h("div", { class: "row center-row" }, input, h("button", { class: "btn", onclick: next }, "Next"))));
+      input.focus();
+    };
+    mount(h("main", { class: "center" }, count,
+      h("p", { class: "lead" }, "Look at the word. Say it in parts. Find the tricky bit."),
+      h("p", { class: "flash-word" }, word),
+      h("button", { class: "btn", onclick: cover }, "I've got it — cover it")));
+    later(LOOK_SECONDS * 1000, cover);
+  };
+  const finish = async () => {
+    message("Checking… ✏️", "One moment.");
+    const r = await safeApi("POST", "/api/warmup", { answers });
+    if (!r.ok) return message("Couldn't check your words", "Check the Wi-Fi, then try again.", ["OK", route]);
+    const typed = new Map(answers.map((a) => [a.word, a.typed]));
+    const rows = (r.data.results as any[]).map((x) => h("p", { class: x.ok ? "" : "status" },
+      x.ok ? `✓ ${x.word}` : `✗ you wrote “${typed.get(x.word) ?? ""}” — it is “${x.word}”`));
+    const learned = (r.data.learned ?? []) as string[];
+    mount(h("main", { class: "center" }, h("h2", {}, "Warm-up done! ⭐"),
+      h("section", { class: "card" }, ...rows),
+      learned.length ? h("p", { class: "lead" }, `Learned for good: ${learned.join(", ")} 🏆`) : null,
+      h("p", { class: "muted" }, "Spell a word right on 3 different days and its card is yours."),
+      h("button", { class: "btn", onclick: route }, "Continue")));
+  };
+  step(0);
+}
+
+// ---- stars, trophies and word cards ---------------------------------------------------
+
+async function progressView(): Promise<void> {
+  reset();
+  const r = await safeApi("GET", "/api/progress");
+  if (!r.ok) return message("Can't load your trophies", "Check the Wi-Fi, then try again.", ["Back", route]);
+  const p = r.data;
+  const chips = (items: string[], cls = "") => h("div", { class: "chips left" },
+    ...items.map((t) => h("span", { class: `chip ${cls}` }, t)));
+  const left = p.next_card_at ? p.next_card_at - p.stars : 0;
+  mount(header("My trophies", h("button", { class: "btn secondary", onclick: route }, "Back")),
+    h("main", {},
+      h("section", { class: "card stars" }, h("p", { class: "big" }, `⭐ ${p.stars} stars`),
+        p.next_card_at ? h("p", {}, left > 0
+          ? `${left} more stars for your next reward card: ${p.treat}`
+          : "A reward card is on its way!") : null,
+        p.cards.length ? h("p", {}, `Reward cards earned: ${p.cards.length}. Take each card to a parent to swap it.`) : null),
+      h("section", { class: "card" }, h("h3", {}, "Trophies 🏆"),
+        p.trophies.length ? chips(p.trophies.map((t: any) => `🏆 ${t.label}`), "done")
+          : h("p", { class: "muted" }, "Keep a goal for 3 pieces in a row to win your first trophy."),
+        p.goals.length ? h("p", { class: "muted small" }, "Working on: " +
+          p.goals.map((g: any) => `${g.label} (${g.streak}/3)`).join(" · ")) : null),
+      p.moves.length ? h("section", { class: "card" }, h("h3", {}, "Writer's moves ✨"),
+        ...p.moves.map((m: any) => h("p", {}, h("strong", {}, `${GENRE_LABEL[m.genre]}: ${m.label}`),
+          ` — ${m.count} of ${m.need}`))) : null,
+      h("section", { class: "card" }, h("h3", {}, "Word cards 🃏"),
+        p.words.learned.length ? chips(p.words.learned.map((w: string) => `✓ ${w}`), "done") : null,
+        p.words.learning.length ? chips(p.words.learning.map((w: any) => `${w.word} ${"●".repeat(w.streak)}${"○".repeat(Math.max(0, 3 - w.streak))}`))
+          : h("p", { class: "muted" }, "No words to learn right now."),
+      ),
+      p.notes.length ? h("section", { class: "card note" }, h("h3", {}, "Lines a reader loved 💛"),
+        ...p.notes.map((n: any) => h("p", {}, h("q", {}, n.quote), n.comment ? ` — ${n.comment}` : ""))) : null,
+      p.recent.length ? h("section", { class: "card" }, h("h3", {}, "Latest stars"),
+        ...p.recent.map((s: any) => h("p", {}, `+${s.n}  ${s.note}`))) : null));
 }
 
 function compareBlock(v: any): HTMLElement {

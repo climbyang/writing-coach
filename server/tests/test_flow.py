@@ -139,7 +139,7 @@ async def test_reassess_request_omits_first_scores(env, writing):
     assess_calls = [json.loads(u) for _, u, _ in provider.calls if "mode" not in json.loads(u)]
     assert len(assess_calls) == 1
     assert set(assess_calls[0]) == {"genre", "target_year", "task_title", "task_prompt",
-                                    "criteria", "essay"}
+                                    "criteria", "moves", "focus_move", "earlier", "essay"}
 
 
 async def test_assess_failure_sets_retryable_state(env, writing):
