@@ -44,18 +44,35 @@ Most writing-feedback products are built for schools or for millions of users. T
 
 - **Fixed timer.** The default is 42 minutes, as in NAPLAN Year 5. 30 and 15 minute presets are included. The deadline is kept by the server: when time runs out, the last saved copy is handed in.
 - **No paste, no autocorrect, no spellcheck** in the writing box.
-- **Fewer mistakes, not more red ink.** Mechanical errors are sorted into ten fixed habits (spelling, sentence boundaries, verb agreement and so on), so they can be followed from piece to piece:
+- **Fewer mistakes, not more red ink.** Mechanical errors are sorted into eleven fixed habits (spelling, sentence boundaries, verb agreement and so on), so they can be followed from piece to piece:
   - a habit seen in two of the last three pieces goes on the child's checklist, at most three at a time;
   - the child sees the goals before writing, and checks against them before handing in;
   - three pieces in a row without it, and it comes off. Only first drafts count, because getting an exercise right is not the same as knowing it.
 - **The child picks the topic, the plan picks the genre.** You set how many narrative, persuasive and information pieces to write each week. Each day the child chooses from three topics, drawn only from genres still due.
+
+### Better writing, not just fewer mistakes
+
+- **One writer's move at a time.** Each genre has a short ladder of moves, such as "explain why it matters" for persuasive pieces or "slow down the big moment" for stories. The child sees the current move before writing. The marker says whether the draft shows it, and must quote the sentence that does. Three drafts that show it, and the next move starts.
+- **A plan before the first sentence.** The timed session opens with four short planning questions for the genre. The plan stays visible while writing.
+- **Feedback that remembers.** The marker is told what it praised and what it asked for in recent pieces, so it stops praising the same strength every time and says so when a weakness has come up before.
+- **A self-check that catches things.** Before handing in, the child can have the piece read aloud by the tablet, because slips are easier to hear than to see. Slips fixed between the self-check and handing in are counted and celebrated.
+- **Their own spelling words.** Words the child has misspelled become word cards. A two-minute look, cover, write, check warm-up is offered before writing. A word is learned after it is spelled right on three different days, and it comes back if it is misspelled in a later piece.
+- **Old topics come back.** After about three months a topic can be offered again, marked as written before. When the piece is finished the child sees the earlier one next to it.
+
+### A reason to come back tomorrow
+
+- **Stars for effort and for progress.** Stars are paid for planning, finishing, catching slips in the self-check, keeping a checklist goal, showing the writer's move, the spelling warm-up, learned words and a complete week. They are never paid for the score, and nothing takes them away.
+- **Trophies** for each habit that comes off the checklist and each writer's move mastered.
+- **Reward cards.** Every 50 stars (you choose the number and the treat) the bot tells you a card is due. The message includes a ready-made prompt for an image generator, so you can make the card and hand it over yourself. The child brings the card to you for the treat.
+- **A reader's note.** Send `/fav` with a sentence you liked, and the child finds it waiting on the tablet.
 
 ### The parent stays in the loop
 
 A Telegram bot sends a nightly report for each piece. It covers:
 
 - each habit on the checklist: how many last time, how many this time;
-- what the self-check before handing in changed;
+- what the self-check before handing in changed, and how many slips the child caught alone;
+- the plan, the writer's move and the stars earned;
 - score before and after correcting, criterion by criterion;
 - a short summary;
 - each exercise, with the child's original sentence and their final answer;
@@ -115,12 +132,15 @@ To update later, push to the server's checkout and run `bash deploy/deploy.sh`. 
 | `/essay today` | Full text of the day's draft and rewrite |
 | `/report` | Today's report now |
 | `/habits` | The checklist, and each habit's count over recent pieces |
+| `/reward` | Stars, cards and trophies so far. `/reward 50 one hour of games` sets the step and the treat, `/reward 0` turns cards off |
+| `/fav sentence \| your comment` | Leave the child a note about a line you liked |
 | `/pair` | One-time pairing code and link for the tablet |
 
 ## Making it yours
 
 - **Topics** live in `server/topics/topics.yaml`. `server/scripts/gen_topics.py` drafts more for you to review.
 - **Habits** (their names, rules, examples and when one counts as learned) are in `server/src/wcoach/habits.py`.
+- **Writer's moves** and the planning questions for each genre are in `server/src/wcoach/moves.py`. Star values and the reward card prompt are in `server/src/wcoach/rewards.py`.
 - **Prompts** live in `server/src/wcoach/prompts/`. Try changes on your own sample essays with `server/scripts/try_flow.py`, which prints what the child would see and stores nothing.
 - **Rubric** maximums and the minimum assessable share are in `server/src/wcoach/rubric.py`.
 - **Language.** The child's pages are in English. The parent's reports and bot replies are currently in Simplified Chinese. The strings are in `report.py` and `telegram_app.py`, and the parent summary language is set in the assessor prompt.
