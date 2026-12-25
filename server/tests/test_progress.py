@@ -424,3 +424,33 @@ def test_plan_is_refused_for_a_bad_shape(writing):
     assert writing.plan_view(e["id"], e["genre"])["answers"] is None
     writing.save_plan(e["id"], ["a", "b", "c", "d"])
     assert writing.plan_view(e["id"], e["genre"])["answers"] == ["a", "b", "c", "d"]
+
+
+def test_tablet_endpoints_for_plan_warmup_progress_and_notes(env, writing, store):
+    from starlette.testclient import TestClient
+    from wcoach.auth import Auth
+    from wcoach.http import build_app
+
+    flow, _, _ = env
+    auth = Auth(store, frozenset({"testclient"}))
+    client = TestClient(build_app(auth, writing, flow, web_dir=None, clock=flow.clock))
+    page = client.get(f"/pair?code={auth.new_pair_code(flow.clock())}")
+    client.headers["Authorization"] = "Bearer " + page.text.split('"wc_token", "')[1].split('"')[0]
+    misspell(store, "wonderful")
+    store.exec("INSERT INTO reader_notes(essay_id, quote, comment, created_at) "
+               "VALUES(NULL, 'q', 'c', '2026-01-01T00:00:00+00:00')")
+
+    today = client.get("/api/today").json()
+    assert today["stars"] == 0 and today["warmup"] and len(today["notes"]) == 1
+    assert "goal" in today["offers"][0]
+    e = client.post("/api/essays", json={"topic_id": today["offers"][0]["id"]}).json()
+    assert client.put(f"/api/essays/{e['id']}/plan", json={"fields": ["a"]}).status_code == 422
+    assert client.put(f"/api/essays/{e['id']}/plan",
+                      json={"fields": ["a b"] * 4}).json()["answers"] == ["a b"] * 4
+    assert client.post("/api/warmup", json={"answers": "x"}).status_code == 422
+    done = client.post("/api/warmup", json={"answers": [{"word": "wonderful",
+                                                         "typed": "wonderful"}]}).json()
+    assert done["stars"] == WARMUP
+    assert client.post(f"/api/notes/{today['notes'][0]['id']}/seen").json() == {"ok": True}
+    assert client.get("/api/today").json()["notes"] == []
+    assert client.get("/api/progress").json()["stars"] == WARMUP

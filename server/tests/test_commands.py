@@ -138,3 +138,24 @@ def test_request_urls_with_bot_token_are_not_logged():
     from wcoach.cli import setup_logging
     setup_logging()
     assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+
+
+async def test_reward_command_shows_sets_and_restarts(tg):
+    app, _ = tg
+    rewards = app.parts.flow.rewards
+    rewards.give("test", 1, 7, "n")
+    assert "7" in (await app.handle(cmd("reward"))).text
+    assert (await app.handle(cmd("reward", "20 an ice cream"))).text
+    assert rewards.plan() == (20, "an ice cream")
+    assert (await app.handle(cmd("reward", "soon"))).text.startswith("❌")
+    await app.handle(cmd("reward", "restart"))
+    assert rewards.total() == 1 and rewards.plan() == (20, "an ice cream")
+
+
+async def test_fav_leaves_the_child_a_note(tg, store):
+    app, _ = tg
+    assert (await app.handle(cmd("fav", "the sea was loud | I could hear it"))).text.startswith("✅")
+    note = store.one("SELECT quote, comment, seen_at FROM reader_notes")
+    assert (note["quote"], note["comment"], note["seen_at"]) == (
+        "the sea was loud", "I could hear it", None)
+    assert (await app.handle(cmd("fav", " | nothing quoted"))).text.startswith("❌")
