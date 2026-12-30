@@ -103,6 +103,10 @@ CREATE TABLE IF NOT EXISTS reader_notes (
 
 # Columns added after the first release; CREATE TABLE IF NOT EXISTS never alters a table.
 ADDED_COLUMNS = {
+    "essays": {
+        # The longest text saved in each phase, in case the writing gets wiped.
+        "draft_kept": "TEXT", "revision_kept": "TEXT",
+    },
     "exercises": {
         "habit": "TEXT NOT NULL DEFAULT ''",
         "span_start": "INTEGER", "span_end": "INTEGER",  # place in essays.revision_text

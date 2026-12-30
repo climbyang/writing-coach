@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from wcoach.coach import lost_text
 from wcoach.moves import PLAN, clean_plan
 from wcoach.rubric import GENRES, Genre
 from wcoach.schedule import Topic, pick_offers, remaining, week_start, writable_today
@@ -24,6 +25,7 @@ from wcoach.store import Store
 
 GRACE = timedelta(seconds=10)
 MAX_CHARS = 20_000
+WORTH_KEEPING = 20  # words; below this, deleting most of a draft is just starting over
 OPEN_STATUSES = ("writing", "assessing", "assess_failed", "coaching", "revising",
                  "reassessing", "reassess_failed")
 TIMER_PRESETS = (42, 30, 15)
@@ -40,6 +42,16 @@ class NotFound(WritingError):
 
 class NotAllowed(WritingError):
     code = "not_allowed"
+
+
+def longest(*texts: str | None) -> str:
+    """The text with the most words; the first one wins a tie."""
+    return max((t or "" for t in texts), key=lambda t: len(t.split()))
+
+
+class LostText(WritingError):
+    """Most of the writing is gone, which is far more often a slip than a choice."""
+    code = "lost_text"
 
 
 class Closed(WritingError):
@@ -255,8 +267,8 @@ class WritingService:
         if len(text) > MAX_CHARS:
             raise WritingError("text too long")
         with self.store.tx() as db:
-            r = db.execute("SELECT status, deadline_at, draft_text, draft_rev FROM essays "
-                           "WHERE id = ?", (essay_id,)).fetchone()
+            r = db.execute("SELECT status, deadline_at, draft_text, draft_kept, draft_rev "
+                           "FROM essays WHERE id = ?", (essay_id,)).fetchone()
             if r is None:
                 raise NotFound(f"essay {essay_id}")
             if r["status"] != "writing" or now > parse(r["deadline_at"]) + GRACE:
@@ -265,8 +277,9 @@ class WritingService:
                 raise Conflict(r["draft_text"], r["draft_rev"])
             if text == r["draft_text"]:
                 return r["draft_rev"]
-            db.execute("UPDATE essays SET draft_text = ?, draft_rev = draft_rev + 1 "
-                       "WHERE id = ?", (text, essay_id))
+            kept = longest(text, r["draft_text"], r["draft_kept"])
+            db.execute("UPDATE essays SET draft_text = ?, draft_kept = ?, "
+                       "draft_rev = draft_rev + 1 WHERE id = ?", (text, kept, essay_id))
             return r["draft_rev"] + 1
 
     def save_plan(self, essay_id: int, fields: object) -> list[str]:
@@ -316,14 +329,17 @@ class WritingService:
                        (essay_id, iso(self.clock()), r["draft_text"]))
 
     def submit(self, essay_id: int, kind: str = "manual",
-               now: datetime | None = None, rev: int | None = None) -> bool:
+               now: datetime | None = None, rev: int | None = None,
+               short_ok: bool = False) -> bool:
         """Freeze the draft and move on to assessment. Returns False if already submitted.
         With rev, the hand-in is refused unless the server copy is the one the client saw.
-        A hand-in after the deadline (plus grace) is recorded as a timeout."""
+        A hand-in after the deadline (plus grace) is recorded as a timeout.
+        Before the deadline a draft that lost most of its text needs short_ok; a blank one
+        is never handed in while there is an earlier text to use."""
         now = now or self.clock()
         with self.store.tx() as db:
-            r = db.execute("SELECT status, deadline_at, draft_text, draft_rev FROM essays "
-                           "WHERE id = ?", (essay_id,)).fetchone()
+            r = db.execute("SELECT status, deadline_at, draft_text, draft_kept, draft_rev "
+                           "FROM essays WHERE id = ?", (essay_id,)).fetchone()
             if r is None:
                 raise NotFound(f"essay {essay_id}")
             if r["status"] != "writing":
@@ -332,8 +348,13 @@ class WritingService:
                 raise Conflict(r["draft_text"] or "", r["draft_rev"])
             if now > parse(r["deadline_at"]) + GRACE:
                 kind = "timeout"
-            db.execute("UPDATE essays SET status = 'assessing', submitted_at = ?, "
-                       "submit_kind = ? WHERE id = ?", (iso(now), kind, essay_id))
+            text, kept = r["draft_text"], r["draft_kept"] or ""
+            if (not short_ok and now < parse(r["deadline_at"])
+                    and len(kept.split()) >= WORTH_KEEPING and lost_text(kept, text)):
+                raise LostText("most of the draft is gone")
+            db.execute("UPDATE essays SET status = 'assessing', draft_text = ?, "
+                       "submitted_at = ?, submit_kind = ? WHERE id = ?",
+                       (text if text.strip() else kept, iso(now), kind, essay_id))
         return True
 
     def autosubmit_due(self, now: datetime | None = None) -> list[int]:

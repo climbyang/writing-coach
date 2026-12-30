@@ -2,7 +2,7 @@ from datetime import timedelta
 
 import pytest
 
-from wcoach.writing import Closed, Conflict, NotAllowed, parse
+from wcoach.writing import Closed, Conflict, LostText, NotAllowed, parse
 
 
 def start_first(writing):
@@ -130,6 +130,55 @@ def test_submit_with_stale_rev_conflicts(writing):
     with pytest.raises(Conflict):
         writing.submit(e["id"], rev=0)
     assert writing.submit(e["id"], rev=1)
+
+
+PIECE = "My dog is brave and kind. " * 5
+
+
+def test_draft_with_most_text_gone_needs_a_yes(writing):
+    eid = start_first(writing)["id"]
+    writing.save_draft(eid, PIECE.replace("brave", "braev"), 0)
+    writing.save_draft(eid, PIECE, 1)  # same length: the corrected version is kept
+    writing.save_draft(eid, "My dog is brave.", 2)
+    assert writing.essay(eid)["draft_kept"] == PIECE
+    with pytest.raises(LostText):
+        writing.submit(eid, rev=3)
+    assert writing.essay(eid)["status"] == "writing"
+    assert writing.submit(eid, rev=3, short_ok=True)
+    assert writing.essay(eid)["draft_text"] == "My dog is brave."
+
+
+def test_draft_from_before_the_upgrade_is_kept(writing, store):
+    eid = start_first(writing)["id"]
+    store.exec("UPDATE essays SET draft_text = ?, draft_kept = NULL WHERE id = ?", (PIECE, eid))
+    writing.save_draft(eid, "", 0)
+    assert writing.essay(eid)["draft_kept"] == PIECE
+
+
+def test_shorter_or_tiny_draft_is_handed_in_without_a_question(writing):
+    eid = start_first(writing)["id"]
+    writing.save_draft(eid, "My dog is brave", 0)
+    writing.save_draft(eid, "Dogs", 1)
+    assert writing.submit(eid)
+
+
+def test_blank_draft_at_the_deadline_falls_back_to_the_kept_text(writing, clock):
+    eid = start_first(writing)["id"]
+    writing.save_draft(eid, PIECE, 0)
+    writing.save_draft(eid, " ", 1)
+    clock.advance(minutes=43)
+    assert writing.autosubmit_due() == [eid]
+    e = writing.essay(eid)
+    assert e["draft_text"] == PIECE and e["submit_kind"] == "timeout"
+
+
+def test_time_up_on_the_tablet_never_gets_stuck(writing, clock):
+    eid = start_first(writing)["id"]
+    writing.save_draft(eid, PIECE, 0)
+    writing.save_draft(eid, "", 1)
+    clock.advance(minutes=41, seconds=58)  # the tablet's clock runs a little fast
+    assert writing.submit(eid, rev=2, short_ok=True)
+    assert writing.essay(eid)["draft_text"] == PIECE
 
 
 def test_late_manual_submit_recorded_as_timeout(writing, clock):

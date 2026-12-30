@@ -2,7 +2,7 @@
 
 import { setToken, hasToken, safeApi } from "./api";
 import { fmtClock, GENRE_LABEL, h, highlighted, mount } from "./dom";
-import { blockPaste, DraftState } from "./draft";
+import { blockPaste, DraftState, PASTE_NOTE } from "./draft";
 import { makeEditor } from "./editor";
 
 let cleanups: Array<() => void> = [];
@@ -280,6 +280,7 @@ async function writeView(id: number): Promise<void> {
   const saveState = h("span", { class: "save" }, SAVE_LABEL.saved);
   const editor = makeEditor({
     essayId: id, phase: "draft", text: e.draft_text, rev: e.draft_rev,
+    kept: e.draft_kept ?? e.draft_text,
     startedAt: Date.parse(e.started_at),
     onWords: (n) => (words.textContent = `${n} word${n === 1 ? "" : "s"}`),
     onState: (s) => (saveState.textContent = SAVE_LABEL[s]),
@@ -288,9 +289,9 @@ async function writeView(id: number): Promise<void> {
 
   let finishing = false;
   const finish = async (auto: boolean) => {
-    if (finishing) return;
+    if (finishing || (!auto && editor.askIfLost())) return;
     finishing = true;
-    editor.textarea.readOnly = true;
+    editor.lock(true);
     const saved = await editor.draft.flush();
     if (!saved && auto) {
       // Time is up but the last words did not reach the server. The server hands in its
@@ -298,16 +299,21 @@ async function writeView(id: number): Promise<void> {
       return route();
     }
     const r = saved
-      ? await safeApi("POST", `/api/essays/${id}/submit`, { rev: editor.draft.rev })
+      ? await safeApi("POST", `/api/essays/${id}/submit`,
+        { rev: editor.draft.rev, short_ok: auto || editor.shortOk() })
       : { ok: false, status: 0, data: null };
     if (r.ok) {
       editor.draft.clearLocal();
       route();
     } else if (r.status === 409) {
       writeView(id);  // another copy is newer: reopening shows both versions to choose from
+    } else if (r.data?.error === "lost_text") {
+      finishing = false;
+      editor.lock(false);
+      editor.showLost();
     } else {
       finishing = false;
-      editor.textarea.readOnly = auto;
+      editor.lock(auto);
       message("Couldn't hand in yet", "Your writing is safe on this iPad. Check the Wi-Fi and try again.",
         ["Try again", () => writeView(id)]);
     }
@@ -359,7 +365,7 @@ async function writeView(id: number): Promise<void> {
     ...questions.map((q, i) => h("p", {}, h("strong", {}, `${q} `), answers[i] ?? ""))));
   if (v.plan?.answers) {
     showPlan(v.plan.answers);
-  } else if (questions.length && !e.draft_text.trim()) {
+  } else if (questions.length && !(e.draft_kept ?? e.draft_text).trim()) {
     writingPart.hidden = true;
     const key = `wc:plan:${id}`;
     let kept: string[] = [];
@@ -546,7 +552,7 @@ function exerciseCard(ex: any, refresh: () => void): HTMLElement {
   requestAnimationFrame(grow);
   const status = h("p", { class: "status" }, "");
   blockPaste(input, { attempts: 0, chars: 0 }, () => {
-    status.textContent = "Pasting is turned off. Type your own words — you've got this! ✏️";
+    status.textContent = PASTE_NOTE;
   });
 
   const check = async (btn: HTMLButtonElement) => {
@@ -606,13 +612,16 @@ async function reviseView(id: number): Promise<void> {
   const saveState = h("span", { class: "save" }, SAVE_LABEL.saved);
   const editor = makeEditor({
     essayId: id, phase: "revision", text: e.revision_text ?? e.draft_text, rev: e.revision_rev,
+    kept: e.revision_kept ?? e.revision_text ?? e.draft_text,
     startedAt: Date.now(),
     onWords: (n) => (words.textContent = `${n} words`),
     onState: (s) => (saveState.textContent = SAVE_LABEL[s]),
   });
   cleanups.push(editor.stop);
   const submit = async (btn: HTMLButtonElement) => {
+    if (editor.askIfLost()) return;
     btn.disabled = true;
+    editor.lock(true);
     if (!(await editor.draft.flush())) {
       btn.disabled = false;
       return message("Not saved yet", "Check the Wi-Fi, then try again.", ["OK", () => reviseView(id)]);
@@ -620,7 +629,9 @@ async function reviseView(id: number): Promise<void> {
     const r = await safeApi("POST", `/api/essays/${id}/revision/submit`, { rev: editor.draft.rev });
     if (!r.ok) {
       btn.disabled = false;
+      editor.lock(false);
       if (r.status === 409) return reviseView(id);
+      if (r.data?.error === "lost_text") return editor.showLost();
       return message("Couldn't hand in yet", "Your writing is safe on this iPad. Check the Wi-Fi and try again.", ["OK", () => reviseView(id)]);
     }
     editor.draft.clearLocal();

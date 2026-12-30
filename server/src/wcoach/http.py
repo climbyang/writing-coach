@@ -255,7 +255,9 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
 
     async def submit(request: Request) -> Any:
         eid = essay_id(request)
-        if writing.submit(eid, "manual", rev=await optional_rev(request)):
+        short_ok = bool(await request.body()) and \
+            (await json_body(request)).get("short_ok") is True
+        if writing.submit(eid, "manual", rev=await optional_rev(request), short_ok=short_ok):
             on_submitted(eid)
         return JSONResponse({"status": writing.essay(eid)["status"]}, status_code=202)
 
@@ -290,5 +292,6 @@ def build_app(auth: Auth, writing: WritingService, flow: Flow | None, *,
 def public_essay(e: dict) -> dict:
     keys = ("id", "topic_id", "genre", "title", "prompt", "local_date", "timer_min",
             "started_at", "deadline_at", "submitted_at", "submit_kind", "status",
-            "draft_text", "draft_rev", "revision_text", "revision_rev", "error")
+            "draft_text", "draft_kept", "draft_rev", "revision_text", "revision_rev",
+            "revision_kept", "error")
     return {k: e.get(k) for k in keys}

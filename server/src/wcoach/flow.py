@@ -27,8 +27,8 @@ from wcoach.rewards import Rewards
 from wcoach.rubric import CRITERIA
 from wcoach.store import Store
 from wcoach.words import WordBook
-from wcoach.writing import (MAX_CHARS, Closed, Conflict, NotAllowed, NotFound, WritingError,
-                            WritingService, iso)
+from wcoach.writing import (MAX_CHARS, Closed, Conflict, LostText, NotAllowed, NotFound,
+                            WritingError, WritingService, iso, longest)
 
 log = logging.getLogger(__name__)
 
@@ -48,10 +48,6 @@ class TeacherBusy(WritingError):
 
 class Unchanged(WritingError):
     code = "unchanged"
-
-
-class LostText(WritingError):
-    code = "lost_text"
 
 
 @dataclass(frozen=True)
@@ -533,6 +529,7 @@ class Flow:
                                    (essay_id,)).fetchone()["c"]
             if open_left == 0:
                 db.execute("UPDATE essays SET status = 'revising', revision_text = "
+                           "COALESCE(revision_text, draft_text), revision_kept = "
                            "COALESCE(revision_text, draft_text) WHERE id = ? AND "
                            "status = 'coaching'", (essay_id,))
 
@@ -558,8 +555,8 @@ class Flow:
         if len(text) > MAX_CHARS:
             raise WritingError("text too long")
         with self.store.tx() as db:
-            r = db.execute("SELECT status, revision_text, revision_rev FROM essays WHERE id = ?",
-                           (essay_id,)).fetchone()
+            r = db.execute("SELECT status, revision_text, revision_kept, revision_rev "
+                           "FROM essays WHERE id = ?", (essay_id,)).fetchone()
             if r is None:
                 raise NotFound(f"essay {essay_id}")
             if r["status"] != "revising":
@@ -568,20 +565,23 @@ class Flow:
                 raise Conflict(r["revision_text"] or "", r["revision_rev"])
             if text == r["revision_text"]:
                 return r["revision_rev"]
-            db.execute("UPDATE essays SET revision_text = ?, revision_rev = revision_rev + 1 "
-                       "WHERE id = ?", (text, essay_id))
+            kept = longest(text, r["revision_text"], r["revision_kept"])
+            db.execute("UPDATE essays SET revision_text = ?, revision_kept = ?, "
+                       "revision_rev = revision_rev + 1 WHERE id = ?", (text, kept, essay_id))
             return r["revision_rev"] + 1
 
     def submit_revision(self, essay_id: int, rev: int | None = None) -> bool:
         with self.store.tx() as db:
-            r = db.execute("SELECT status, revision_text, revision_rev FROM essays WHERE id = ?",
-                           (essay_id,)).fetchone()
+            r = db.execute("SELECT status, draft_text, revision_text, revision_rev "
+                           "FROM essays WHERE id = ?", (essay_id,)).fetchone()
             if r is None:
                 raise NotFound(f"essay {essay_id}")
             if r["status"] != "revising":
                 return False
             if rev is not None and rev != r["revision_rev"]:
                 raise Conflict(r["revision_text"] or "", r["revision_rev"])
+            if coach.lost_text(r["draft_text"], r["revision_text"] or ""):
+                raise LostText("most of the piece is gone")
             db.execute("UPDATE essays SET status = 'reassessing', revision_submitted_at = ? "
                        "WHERE id = ?", (iso(self.clock()), essay_id))
         return True

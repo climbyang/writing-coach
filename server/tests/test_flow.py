@@ -258,10 +258,53 @@ async def test_revision_submit_checks_rev(env, writing):
     await flow.process(eid)
     for ex in flow.child_view(eid)["exercises"]:
         await give_up(flow, ex["id"])
-    flow.save_revision(eid, "newer text from another tab", 0)
+    flow.save_revision(eid, ESSAY + " Newer text from another tab.", 0)
     with pytest.raises(Conflict):
         flow.submit_revision(eid, rev=0)
     assert flow.submit_revision(eid, rev=1)
+
+
+async def test_revision_with_most_text_gone_is_not_handed_in(env, writing):
+    flow, provider, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    mech, think = flow.child_view(eid)["exercises"]
+    await flow.attempt(mech["id"], "Firstly, they are loyal.", 1)
+    await give_up(flow, think["id"])
+    e = writing.essay(eid)
+    fixed = e["revision_text"]
+    assert "they are loyal" in fixed and e["revision_kept"] == fixed
+
+    provider.calls.clear()
+    for lost in (" ", "", "Ali thinks dogs are great pets."):
+        rev = flow.save_revision(eid, lost, writing.essay(eid)["revision_rev"])
+        with pytest.raises(LostText):
+            flow.submit_revision(eid, rev)
+    e = writing.essay(eid)
+    assert e["status"] == "revising" and e["revision_kept"] == fixed and provider.calls == []
+
+    assert flow.submit_revision(eid, flow.save_revision(eid, fixed, e["revision_rev"]))
+    await flow.process(eid)
+    assert writing.essay(eid)["status"] == "done"
+
+
+async def test_words_added_while_revising_are_kept_too(env, writing):
+    flow, _, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    for ex in flow.child_view(eid)["exercises"]:
+        await give_up(flow, ex["id"])
+    longer = writing.essay(eid)["revision_text"] + " They also guard the house at night."
+    rev = flow.save_revision(eid, longer, writing.essay(eid)["revision_rev"])
+    flow.save_revision(eid, " ", rev)
+    assert writing.essay(eid)["revision_kept"] == longer
+
+
+async def test_blank_draft_can_still_finish_its_revision(env, writing, store):
+    flow, _, _ = env
+    eid = submitted_essay(writing, "")
+    store.exec("UPDATE essays SET status = 'revising', revision_text = '' WHERE id = ?", (eid,))
+    assert flow.submit_revision(eid)
 
 
 async def test_bad_reply_is_retried_once(env, writing):

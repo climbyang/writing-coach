@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { blockPaste, DraftSync, SaveResult, wordCount } from "../src/draft";
+import { blockPaste, DraftSync, lostText, SaveResult, wordCount } from "../src/draft";
+import { makeEditor } from "../src/editor";
 
 function memStorage(): Storage {
   const m = new Map<string, string>();
@@ -87,6 +88,145 @@ describe("paste blocking", () => {
     ta.dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(true);
     expect(stats).toEqual({ attempts: 1, chars: 17 });
+  });
+
+  function box(value: string) {
+    const ta = document.createElement("textarea");
+    ta.value = value;
+    const stats = { attempts: 0, chars: 0 };
+    blockPaste(ta, stats);
+    const paste = (text: string) => {
+      const ev = new Event("paste", { cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(ev, "clipboardData", { value: { getData: () => text } });
+      ta.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    const beforeinput = (data: string | null) => {
+      const ev = new InputEvent("beforeinput", { cancelable: true, inputType: "insertFromPaste", data });
+      ta.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    return { ta, stats, paste, beforeinput };
+  }
+
+  it("own_text_can_be_pasted_back_after_a_cut", () => {
+    const { ta, stats, paste, beforeinput } = box("My dog is brave.\nHe saved me.");
+    ta.select();
+    ta.dispatchEvent(new Event("cut"));
+    ta.value = "";
+    expect(paste("My dog is brave.\r\nHe saved me.")).toBe(false);
+    expect(beforeinput(null)).toBe(false); // the browser's own follow-up to that paste
+    expect(stats).toEqual({ attempts: 0, chars: 0 });
+  });
+
+  it("other_text_stays_blocked_after_a_cut", async () => {
+    const { ta, stats, paste, beforeinput } = box("My dog is brave.");
+    ta.setSelectionRange(3, 6);
+    ta.dispatchEvent(new Event("copy"));
+    expect(paste("dog")).toBe(false);
+    expect(beforeinput("dog")).toBe(false);
+    expect(beforeinput("A page of text right behind it")).toBe(true); // one paste, one pass
+    expect(paste("dog")).toBe(false);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(beforeinput("A whole essay from a website")).toBe(true);
+    expect(paste("dog food from a website")).toBe(true);
+    expect(paste("")).toBe(true);
+    expect(stats.attempts).toBe(4);
+  });
+
+  it("nothing_selected_does_not_open_the_door", () => {
+    const { ta, paste } = box("My dog is brave.");
+    ta.setSelectionRange(2, 2);
+    ta.dispatchEvent(new Event("copy"));
+    expect(paste("")).toBe(true);
+    expect(paste(" ")).toBe(true);
+  });
+});
+
+describe("writing that disappears", () => {
+  const PIECE = "My dog is brave and kind. ".repeat(5);
+
+  it("small_pieces_and_small_cuts_are_left_alone", () => {
+    expect(lostText("one two three", "")).toBe(false);
+    expect(lostText(PIECE, PIECE.slice(0, 100))).toBe(false);
+    expect(lostText(PIECE, "My dog is brave.")).toBe(true);
+    expect(lostText(PIECE, " ")).toBe(true);
+  });
+
+  function open(phase: "draft" | "revision", text = PIECE, kept = PIECE) {
+    const ed = makeEditor({ essayId: 1, phase, text, kept, rev: 0, startedAt: Date.now() });
+    ed.stop();
+    const note = ed.el.querySelector(".lost") as HTMLElement;
+    const buttons = [...note.querySelectorAll("button")];
+    const type = (s: string) => { ed.textarea.value = s; ed.textarea.dispatchEvent(new Event("input")); };
+    return { ed, note, buttons, type };
+  }
+
+  it("offers_the_longest_text_back", () => {
+    localStorage.clear();
+    const { ed, note, buttons, type } = open("draft");
+    expect(note.hidden).toBe(true);
+    type(PIECE + "He saved me.");
+    type(" ");
+    expect(note.hidden).toBe(false);
+    buttons[0].click();
+    expect(ed.textarea.value).toBe(PIECE + "He saved me.");
+    expect(ed.draft.text).toBe(PIECE + "He saved me.");
+    expect(note.hidden).toBe(true);
+  });
+
+  it("rewriting_on_purpose_silences_it_until_text_goes_missing_again", () => {
+    localStorage.clear();
+    const { ed, note, buttons, type } = open("draft", "Cats.", PIECE);
+    expect(note.hidden).toBe(false); // still offered after a reload
+    expect(ed.shortOk()).toBe(false);
+    buttons[1].click();
+    expect(note.hidden).toBe(true);
+    expect(ed.shortOk()).toBe(true);
+    type("Cats are calm and clever. ".repeat(5));
+    type("");
+    expect(note.hidden).toBe(false);
+    expect(ed.shortOk()).toBe(false);
+  });
+
+  it("nothing_changes_while_handing_in", () => {
+    localStorage.clear();
+    const { ed, note, buttons, type } = open("draft");
+    type("My dog.");
+    ed.lock(true);
+    buttons[0].click();
+    expect(ed.textarea.readOnly).toBe(true);
+    expect(ed.textarea.value).toBe("My dog.");
+    ed.lock(false);
+    buttons[0].click();
+    expect(ed.textarea.value).toBe(PIECE);
+    expect(note.hidden).toBe(true);
+  });
+
+  it("asks_once_each_time_the_writing_disappears", () => {
+    localStorage.clear();
+    const { ed, buttons, type } = open("revision");
+    expect(ed.askIfLost()).toBe(false);
+    for (let i = 0; i < 2; i++) {
+      type("My dog.");
+      expect(ed.askIfLost()).toBe(true);
+      expect(ed.askIfLost()).toBe(false); // seen it: the next press goes ahead
+      buttons[0].click();
+      expect(ed.askIfLost()).toBe(false);
+    }
+  });
+
+  it("counts_words_the_way_the_server_does", () => {
+    localStorage.clear();
+    const { ed, buttons, type } = open("draft");
+    type("cat/dog/cat/dog ".repeat(10));
+    buttons[0].click();
+    expect(ed.textarea.value).toBe(PIECE);
+  });
+
+  it("a_revision_can_only_be_put_back", () => {
+    localStorage.clear();
+    expect(open("revision").buttons.length).toBe(1);
   });
 });
 

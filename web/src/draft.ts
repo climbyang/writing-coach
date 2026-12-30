@@ -155,13 +155,41 @@ export function wordCount(text: string): number {
   return m ? m.length : 0;
 }
 
+const MIN_KEPT = 0.6;
+const WORTH_KEEPING = 20;
+
+/** Length as the server measures it when it decides which text to keep. */
+export function spacedWords(s: string): number {
+  return s.split(/\s+/).filter(Boolean).length;
+}
+
+/** Whether most of the writing is gone. The server applies the same rule at hand-in. */
+export function lostText(kept: string, now: string): boolean {
+  const full = spacedWords(kept);
+  return full >= WORTH_KEEPING && spacedWords(now) < MIN_KEPT * full;
+}
+
 export interface PasteStats {
   attempts: number;
   chars: number;
 }
 
-/** Block paste and drop into a text area, counting attempts and their length only. */
+export const PASTE_NOTE =
+  "You can only paste words you cut or copied from this box. Type your own words — you've got this! ✏️";
+
+/** Block paste and drop into a text area, counting attempts and their length only. Words cut
+ *  or copied from the same box may come back, or cutting them would destroy the writing. */
 export function blockPaste(el: HTMLTextAreaElement, stats: PasteStats, onBlocked?: () => void): void {
+  const squash = (s: string) => s.trim().replace(/\s+/g, " ");
+  const own = new Set<string>();
+  const isOwn = (s: string) => own.has(squash(s));
+  const remember = () => {
+    const clip = squash(el.value.slice(el.selectionStart, el.selectionEnd));
+    if (clip) own.add(clip);
+  };
+  el.addEventListener("cut", remember);
+  el.addEventListener("copy", remember);
+  let allowed = false; // an accepted paste event is followed at once by its beforeinput
   const block = (e: Event, len: number) => {
     e.preventDefault();
     stats.attempts += 1;
@@ -169,8 +197,10 @@ export function blockPaste(el: HTMLTextAreaElement, stats: PasteStats, onBlocked
     onBlocked?.();
   };
   el.addEventListener("paste", (e) => {
-    const ev = e as ClipboardEvent;
-    block(e, ev.clipboardData?.getData("text")?.length ?? 0);
+    const text = (e as ClipboardEvent).clipboardData?.getData("text") ?? "";
+    if (!isOwn(text)) return block(e, text.length);
+    allowed = true;
+    setTimeout(() => (allowed = false), 0);
   });
   el.addEventListener("drop", (e) => {
     const ev = e as DragEvent;
@@ -178,6 +208,10 @@ export function blockPaste(el: HTMLTextAreaElement, stats: PasteStats, onBlocked
   });
   el.addEventListener("beforeinput", (e) => {
     const ev = e as InputEvent;
+    if (ev.inputType === "insertFromPaste" && (allowed || isOwn(ev.data ?? ""))) {
+      allowed = false;
+      return;
+    }
     if (ev.inputType === "insertFromPaste" || ev.inputType === "insertFromDrop") {
       // Some iPad keyboards paste without a paste event.
       block(e, ev.data?.length ?? 0);
