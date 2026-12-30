@@ -4,6 +4,7 @@ from datetime import date
 
 import pytest
 
+from wcoach import plan
 from wcoach.flow import ASSESS_TRIES, Flow, FlowConfig, LostText, TeacherBusy, Unchanged
 from wcoach.llm import LLMBadReply, LLMError, MockProvider, UsageGuard
 from wcoach.rubric import CRITERIA
@@ -302,8 +303,9 @@ async def test_words_added_while_revising_are_kept_too(env, writing):
 
 async def test_blank_draft_can_still_finish_its_revision(env, writing, store):
     flow, _, _ = env
-    eid = submitted_essay(writing, "")
-    store.exec("UPDATE essays SET status = 'revising', revision_text = '' WHERE id = ?", (eid,))
+    eid = submitted_essay(writing)
+    store.exec("UPDATE essays SET status = 'revising', draft_text = '', revision_text = '' "
+               "WHERE id = ?", (eid,))
     assert flow.submit_revision(eid)
 
 
@@ -405,6 +407,92 @@ async def test_rejected_attempt_does_not_touch_the_text(env, writing):
     r = await flow.attempt(mech["id"], "Firstly, they is so loyal.", 1)
     assert r["history"][0]["verdict"] == "try_again" and r["passage"] == MECH
     assert writing.essay(eid)["revision_text"] == ESSAY
+
+
+def partly(system: str, user: str) -> dict:
+    return {"verdict": "partly_correct", "feedback": "fb", "next_prompt": "np"}
+
+
+@pytest.mark.parametrize("rescan, quote", [
+    ([{**SLIP, "quote": "dogs is always", "fix": "dogs are always"}], "dogs is always"),
+    ([], "Firstly, dogs is always loyal."),              # nothing found: same place, new words
+    (LLMError("down"), "Firstly, dogs is always loyal."),
+])
+async def test_a_reworded_slip_is_not_forgotten(env, writing, rescan, quote):
+    flow, provider, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    mech = flow.child_view(eid)["exercises"][0]
+    provider.fallback, provider.slips = partly, rescan
+    await flow.attempt(mech["id"], "Firstly, dogs is always loyal.", 1)
+    provider.calls.clear()
+    r = await flow.attempt(mech["id"], "Firstly, dogs is always so loyal.", 2)
+    sent = [json.loads(u) for _, u, _ in provider.calls if json.loads(u)["mode"] == "check"]
+    assert [s["quote"] for s in sent[0]["slips"]] == [quote]
+    for _ in range(3):
+        r = flow.hint(mech["id"])
+    assert len(r["shown"]["hints"]) == 3 and "1 place" in r["shown"]["task"]
+
+
+async def test_feedback_and_list_name_the_same_number(env, writing):
+    flow, provider, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    mech = flow.child_view(eid)["exercises"][0]
+    provider.fallback = partly
+    provider.slips = [{**SLIP, "quote": "dogs is loyal", "fix": "dogs are loyal"},
+                      {**SLIP, "quote": "cats is not", "fix": "cats are not"}]
+    r = await flow.attempt(mech["id"], "Firstly, dogs is loyal, cats is not.", 1)
+    assert "2 places" in r["shown"]["task"] and "2 places" in r["history"][-1]["feedback"]
+
+
+async def test_everything_fixed_finishes_even_if_the_coach_wavers(env, writing):
+    flow, provider, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    mech = flow.child_view(eid)["exercises"][0]
+    provider.fallback, provider.slips = partly, LLMError("down")
+    r = await flow.attempt(mech["id"], "Firstly, they are loyal friends.", 1)
+    assert r["status"] == "active"  # no second opinion, so the coach's word stands
+    provider.slips = []
+    r = await flow.attempt(mech["id"], "Firstly, they are loyal good friends.", 2)
+    assert r["status"] == "done" and r["history"][-1]["feedback"] == plan.ALL_FIXED
+
+
+async def test_two_misses_in_a_row_bring_the_next_hint(env, writing):
+    flow, _, _ = env
+    eid = submitted_essay(writing)
+    await flow.process(eid)
+    mech = flow.child_view(eid)["exercises"][0]
+    levels = []
+    for n in range(1, 7):
+        r = await flow.attempt(mech["id"], f"Firstly, they is loyal {n}.", n)
+        levels.append(r["hint_level"])
+    assert levels == [0, 1, 1, 2, 2, 3]
+
+
+async def test_blank_piece_is_closed_and_does_not_block_the_next(env, writing, clock):
+    flow, provider, notes = env
+    e = writing.start(writing.today()["offers"][0]["id"])
+    clock.advance(minutes=43)
+    for eid in writing.autosubmit_due():
+        await flow.process(eid)
+    assert writing.essay(e["id"])["status"] == "blank" and provider.calls == []
+    assert len(notes.sent) == 1 and e["title"] in notes.sent[0]
+    state = writing.today()
+    assert state["mode"] == "offers" and state["week"]["written_today"] == 0
+    assert state["week"]["done"] == []
+    assert not flow.retry(e["id"])
+    assert all(o["written_before"] is None for o in state["offers"])
+    writing.start(state["offers"][0]["id"])
+
+
+async def test_failure_notice_says_what_to_do(env, writing):
+    flow, provider, notes = env
+    eid = submitted_essay(writing)
+    provider.queue(LLMError("HTTP 402"))
+    await flow.process(eid)
+    assert "余额" in notes.sent[0] and "充值" in notes.sent[0]
 
 
 async def test_failed_scan_falls_back_to_the_markers_priorities(env, writing):

@@ -25,6 +25,7 @@ from wcoach.store import Store
 
 GRACE = timedelta(seconds=10)
 MAX_CHARS = 20_000
+CLOCK_SLACK = timedelta(minutes=1)  # how far ahead the tablet's clock may run
 WORTH_KEEPING = 20  # words; below this, deleting most of a draft is just starting over
 OPEN_STATUSES = ("writing", "assessing", "assess_failed", "coaching", "revising",
                  "reassessing", "reassess_failed")
@@ -52,6 +53,11 @@ def longest(*texts: str | None) -> str:
 class LostText(WritingError):
     """Most of the writing is gone, which is far more often a slip than a choice."""
     code = "lost_text"
+
+
+class NothingWritten(WritingError):
+    """A blank page is only accepted when time is up, or it would be a way to swap topics."""
+    code = "blank"
 
 
 class Closed(WritingError):
@@ -167,7 +173,8 @@ class WritingService:
     def week_progress(self, now: datetime | None = None) -> dict:
         today = self.local_date(now)
         ws = week_start(today)
-        rows = self.store.all("SELECT genre, local_date FROM essays WHERE week_start = ?",
+        rows = self.store.all("SELECT genre, local_date FROM essays WHERE week_start = ? "
+                              "AND status != 'blank'",
                               (ws.isoformat(),))
         done = [r["genre"] for r in rows]
         left = remaining(self.quota(), done)
@@ -199,7 +206,8 @@ class WritingService:
         bank = [Topic(r["id"], r["genre"], r["title"], r["prompt"]) for r in
                 self.store.all("SELECT * FROM topics WHERE active = 1 AND source = 'bank'")]
         last_used = {r["topic_id"]: parse(r["started"]) for r in self.store.all(
-            "SELECT topic_id, MAX(started_at) AS started FROM essays GROUP BY topic_id")}
+            "SELECT topic_id, MAX(started_at) AS started FROM essays "
+            "WHERE status != 'blank' GROUP BY topic_id")}
         picked = pick_offers(prog["left"], bank, last_used, self.rng, n=3, now=now)
         self.store.set_setting("offers", {"key": key, "ids": [t.id for t in picked]})
         return picked
@@ -212,13 +220,15 @@ class WritingService:
             return {"mode": essay["status"], "essay_id": essay["id"], "week": prog}
         if not writable_today(prog["written_today"], self.daily_max(), prog["left"]):
             week_left = any(v > 0 for v in prog["left"].values())
-            last = self.store.one("SELECT id FROM essays WHERE local_date = ? ORDER BY id DESC "
-                                  "LIMIT 1", (self.local_date(now).isoformat(),))
+            last = self.store.one("SELECT id FROM essays WHERE local_date = ? AND "
+                                  "status != 'blank' ORDER BY id DESC LIMIT 1",
+                                  (self.local_date(now).isoformat(),))
             return {"mode": "done_today" if week_left else "week_done", "week": prog,
                     "last_essay_id": last["id"] if last else None}
         topics = self.offers(now)
         written = {r["topic_id"]: r["day"] for r in self.store.all(
-            "SELECT topic_id, MAX(local_date) AS day FROM essays GROUP BY topic_id")}
+            "SELECT topic_id, MAX(local_date) AS day FROM essays WHERE status != 'blank' "
+            "GROUP BY topic_id")}
         return {"mode": "offers", "week": prog, "timer_min": self.timer_min(),
                 "offers": [{"id": t.id, "genre": t.genre, "title": t.title,
                             "prompt": t.prompt, "written_before": written.get(t.id)}
@@ -349,13 +359,31 @@ class WritingService:
             if now > parse(r["deadline_at"]) + GRACE:
                 kind = "timeout"
             text, kept = r["draft_text"], r["draft_kept"] or ""
-            if (not short_ok and now < parse(r["deadline_at"])
+            left = parse(r["deadline_at"]) - now
+            if (not short_ok and left > timedelta(0)
                     and len(kept.split()) >= WORTH_KEEPING and lost_text(kept, text)):
                 raise LostText("most of the draft is gone")
+            if not text.strip() and left > (CLOCK_SLACK if short_ok else timedelta(0)):
+                raise NothingWritten("nothing written yet")
             db.execute("UPDATE essays SET status = 'assessing', draft_text = ?, "
                        "submitted_at = ?, submit_kind = ? WHERE id = ?",
                        (text if text.strip() else kept, iso(now), kind, essay_id))
         return True
+
+    def close_blank(self, essay_id: int) -> bool:
+        """Close a piece with nothing in it. A topic the parent set goes back on offer unless
+        a newer one is waiting; returns True if it did."""
+        topic_id = self.essay(essay_id)["topic_id"]
+        with self.store.tx() as db:
+            db.execute("UPDATE essays SET status = 'blank', error = NULL WHERE id = ?",
+                       (essay_id,))
+            t = self.store.one("SELECT source FROM topics WHERE id = ?", (topic_id,))
+            again = bool(t) and t["source"] == "parent" and not self.store.get_setting(
+                "assigned_topic")
+            if again:
+                self.store.set_setting("assigned_topic", topic_id)
+            self.store.set_setting("offers", None)
+        return again
 
     def autosubmit_due(self, now: datetime | None = None) -> list[int]:
         now = now or self.clock()

@@ -2,7 +2,7 @@ from datetime import timedelta
 
 import pytest
 
-from wcoach.writing import Closed, Conflict, LostText, NotAllowed, parse
+from wcoach.writing import Closed, Conflict, LostText, NotAllowed, NothingWritten, parse
 
 
 def start_first(writing):
@@ -80,6 +80,7 @@ def test_autosubmit_after_deadline_uses_last_saved(writing, clock):
 
 def test_submit_is_idempotent(writing):
     e = start_first(writing)
+    writing.save_draft(e["id"], "my essay", 0)
     assert writing.submit(e["id"]) is True
     assert writing.submit(e["id"]) is False
     with pytest.raises(Closed):
@@ -90,6 +91,7 @@ def test_today_mode_transitions(writing, store, clock):
     assert writing.today()["mode"] == "offers"
     e = start_first(writing)
     assert writing.today()["mode"] == "writing"
+    writing.save_draft(e["id"], "my essay", 0)
     writing.submit(e["id"])
     assert writing.today() ["mode"] == "assessing"
     store.exec("UPDATE essays SET status = 'done' WHERE id = ?", (e["id"],))
@@ -170,6 +172,38 @@ def test_blank_draft_at_the_deadline_falls_back_to_the_kept_text(writing, clock)
     assert writing.autosubmit_due() == [eid]
     e = writing.essay(eid)
     assert e["draft_text"] == PIECE and e["submit_kind"] == "timeout"
+
+
+def test_blank_page_cannot_be_handed_in_early(writing, clock):
+    eid = start_first(writing)["id"]
+    with pytest.raises(NothingWritten):
+        writing.submit(eid)
+    writing.save_draft(eid, "My dog", 0)
+    writing.save_draft(eid, " ", 1)
+    with pytest.raises(NothingWritten):
+        writing.submit(eid, rev=2)
+    with pytest.raises(NothingWritten):
+        writing.submit(eid, rev=2, short_ok=True)
+    assert writing.essay(eid)["status"] == "writing"
+    clock.advance(minutes=43)
+    assert writing.autosubmit_due() == [eid]
+
+
+def test_topic_set_by_the_parent_survives_a_blank_piece(writing, clock):
+    t = writing.assign_topic("persuasive", "Pets at school", "Should pets be allowed?")
+    first = writing.start(t.id)
+    assert writing.close_blank(first["id"])
+    assert [o["id"] for o in writing.today()["offers"]] == [t.id]
+    second = writing.start(t.id)
+    clock.advance(minutes=1)
+    newer = writing.assign_topic("persuasive", "Longer lunch", "Should lunch be longer?")
+    assert not writing.close_blank(second["id"])  # a newer choice is not pushed aside
+    assert [o["id"] for o in writing.today()["offers"]] == [newer.id]
+
+
+def test_topic_from_the_bank_is_not_forced_after_a_blank_piece(writing):
+    assert not writing.close_blank(start_first(writing)["id"])
+    assert len(writing.today()["offers"]) == 3
 
 
 def test_time_up_on_the_tablet_never_gets_stuck(writing, clock):

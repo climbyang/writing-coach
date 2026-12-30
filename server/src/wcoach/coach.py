@@ -22,6 +22,7 @@ PROMPT_DIR = Path(__file__).parent / "prompts"
 COACH_PROMPT_VERSION = "coach-4"
 MAX_HINT = 3
 SKIP_AFTER = 4          # failed attempts before skipping is offered
+HINT_AFTER = 2          # misses in a row at one hint level before the next hint comes by itself
 THINKING_ENOUGH = 3     # real improvements to a thinking exercise that finish it
 MAX_ATTEMPT_CHARS = 4000
 MIN_KEPT = 0.6           # an attempt shorter than this share of the passage lost text
@@ -40,7 +41,8 @@ class ExerciseState:
     attempts: int
 
 
-def on_attempt(s: ExerciseState, verdict: str) -> ExerciseState:
+def on_attempt(s: ExerciseState, verdict: str, missed: int = 0) -> ExerciseState:
+    """missed counts the try_again verdicts just before this one at the same hint level."""
     if s.status in ("done", "skipped"):
         raise ValueError("exercise is finished")
     attempts = s.attempts + 1
@@ -49,7 +51,8 @@ def on_attempt(s: ExerciseState, verdict: str) -> ExerciseState:
     if s.kind == "thinking" and verdict == "partly_correct" and attempts >= THINKING_ENOUGH:
         return replace(s, attempts=attempts, status="done")
     status = "offer_skip" if attempts >= SKIP_AFTER else "active"
-    return replace(s, attempts=attempts, status=status)
+    hint = s.hint_level + (verdict == "try_again" and missed + 1 >= HINT_AFTER)
+    return replace(s, attempts=attempts, status=status, hint_level=min(MAX_HINT, hint))
 
 
 def on_hint(s: ExerciseState) -> ExerciseState:

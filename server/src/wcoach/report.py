@@ -11,7 +11,8 @@ GENRE_ZH = {"narrative": "记叙文", "persuasive": "议论文", "information": 
 KIND_ZH = {"mechanical": "规则", "thinking": "思考"}
 STATUS_ZH = {"writing": "还在写", "assessing": "等待点评", "assess_failed": "点评失败待重试",
              "coaching": "订正练习中", "revising": "改写中", "reassessing": "等待重评",
-             "reassess_failed": "重评失败待重试", "done": "已完成"}
+             "reassess_failed": "重评失败待重试", "done": "已完成",
+             "blank": "没有动笔，已关闭，不计篇数"}
 VERDICT_ZH = {"correct": "✅", "partly_correct": "◐", "try_again": "✗"}
 BURST_WORDS = 60  # words added within one minute that earn a neutral note
 
@@ -46,6 +47,32 @@ class EssaySummary:
     plan: list[str] | None = None
     move: tuple[str, bool, int, int] | None = None  # name, shown, drafts showing it, needed
     stars: list[dict] = field(default_factory=list)
+
+
+def failure_zh(reason: str) -> str:
+    """Why a marking failed and what the parent can do; the raw reason stays for the log."""
+    if reason == "daily cap reached":
+        text = "今天的 AI 调用次数用完了，明天再在 iPad 上点“Try again”。"
+    elif reason in ("no API key configured", "HTTP 401", "HTTP 403"):
+        text = "DeepSeek 密钥无效，重试没有用，需要检查服务器上的 .env。"
+    elif reason == "HTTP 402":
+        text = "DeepSeek 余额不足，充值后在 iPad 上点“Try again”。"
+    elif reason.startswith(("HTTP ", "request failed")):
+        text = "AI 服务暂时连不上或太忙，过几分钟在 iPad 上点“Try again”。"
+    elif reason.startswith(("reply ", "empty reply", "unexpected reply")):
+        text = "AI 的回复不完整，在 iPad 上再点一次“Try again”，一般就好。"
+    elif reason == "no usable priority":
+        text = ("AI 的点评和作文原文对不上。先发 /essay today 看看作文是不是完整："
+                "完整就在 iPad 上点“Try again”，不完整就先别重试。")
+    elif " " in reason:
+        text = "AI 的回复不合格式，在 iPad 上再点一次“Try again”，一般就好。"
+    else:
+        text = "程序出错了，重试多半没用，需要查服务器日志。"
+    return f"{text}（{reason}）"
+
+
+def _pastes(minutes: list[dict], phase: str) -> int:
+    return max((m["paste_attempts"] for m in minutes if m["phase"] == phase), default=0)
 
 
 def _minutes_used(e: dict) -> int | None:
@@ -158,9 +185,10 @@ def essay_block(s: EssaySummary) -> str:
     used = _minutes_used(e)
     how = {"manual": "手动交卷", "timeout": "到时自动交卷"}.get(e.get("submit_kind") or "", "")
     words = len((e.get("draft_text") or "").split())
-    pastes = max((m["paste_attempts"] for m in s.minutes if m["phase"] == "draft"), default=0)
+    later = _pastes(s.minutes, "revision")
     lines.append(f"用时 {used if used is not None else '—'} 分钟（{how or '未交卷'}）· "
-                 f"{words} 词 · 尝试粘贴 {pastes} 次")
+                 f"{words} 词 · 尝试粘贴 {_pastes(s.minutes, 'draft')} 次"
+                 + (f"，修改时 {later} 次" if later else ""))
     for minute, added in bursts(s.minutes):
         lines.append(f"ℹ️ 第 {minute} 分钟字数增加 {added}，仅供参考，可以问问孩子。")
     if s.plan:
@@ -204,7 +232,7 @@ def essay_block(s: EssaySummary) -> str:
         for i, x in enumerate(s.exercises, 1):
             helps += x.hint_level
             lines.append(_exercise_line(i, x))
-        lines.append(f"共求助 {helps} 次。")
+        lines.append(f"共看提示 {helps} 次（连错两次会自动给下一条）。")
     if s.errors and e.get("revision_submitted_at"):
         lines.append(f"初稿共找到 {s.errors[0]} 处规则类错误，订正后还剩 {s.errors[1]} 处。")
     if s.stars:

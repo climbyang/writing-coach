@@ -13,6 +13,7 @@ import sqlite3
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import takewhile
 from typing import Awaitable, Callable, Coroutine
 
 from wcoach import coach, plan, scan, schemas
@@ -22,7 +23,7 @@ from wcoach.habits import HABITS, HabitBook
 from wcoach.moves import MoveBook
 from wcoach.passages import follow
 from wcoach.redact import redact, restore_obj
-from wcoach.report import same_text
+from wcoach.report import failure_zh, same_text
 from wcoach.rewards import Rewards
 from wcoach.rubric import CRITERIA
 from wcoach.store import Store
@@ -38,6 +39,7 @@ Notify = Callable[[str], Awaitable[None]]
 # The model sometimes breaks its own JSON; each extra try costs the child under a minute.
 ASSESS_TRIES = 3
 SCAN_TRIES = 2
+RESCAN_TIMEOUT_S = 12  # the child is waiting for an answer
 BACKFILL_MAX = 10  # earlier pieces scanned after a restart, newest first
 HISTORY = 6        # earlier drafts whose feedback the marker is told about
 
@@ -148,6 +150,12 @@ class Flow:
                 "done", "reassess_failed"
         else:
             return
+        if version == "draft" and not text.strip():
+            again = self.writing.close_blank(essay_id)
+            await self.notify(f"ℹ️ 作文 #{essay_id}《{e['title']}》到时间一个字也没写，已直接关闭："
+                              "不点评，不计入本周篇数。"
+                              + ("你指定的题目会再次出现。" if again else "孩子可以重新选题。"))
+            return
         try:
             if version == "revision" and self._reuse_unchanged(e):
                 self._set_status(essay_id, ok_status, None)
@@ -222,8 +230,9 @@ class Flow:
                 log.exception("assessment of essay %s crashed", essay_id)
             reason = str(exc)[:200] if known else type(exc).__name__
             self._set_status(essay_id, fail_status, reason)
-            await self.notify(f"⚠️ 作文 #{essay_id}《{e['title']}》AI 点评失败：{reason}。"
-                              "孩子的作文已保存，可在 iPad 上点“重试”。")
+            await self.notify(f"⚠️ 作文 #{essay_id}《{e['title']}》AI "
+                              f"{'点评' if version == 'draft' else '重评'}失败，作文已保存。\n"
+                              f"{failure_zh(reason)}")
 
     async def _reward(self, essay_id: int) -> None:
         """Stars are a bonus: trouble here must never cost the child their feedback."""
@@ -449,12 +458,25 @@ class Flow:
         except (LLMError, coach.CoachInvalid) as exc:
             log.warning("coach check failed for exercise %s: %s", ex_id, type(exc).__name__)
             raise TeacherBusy("the coach model did not answer") from exc
+        stored = json.loads(ex["targets"])
+        left = plan.remaining_targets(text, targets) + plan.reworded(text, targets)
+        if ex["habit"] and result["verdict"] == "partly_correct":
+            found = await self._rescan(ex, text)
+            stored = plan.renew_targets(stored, passage, text, found)
+            counted, left = len(left), plan.remaining_targets(text, stored)
+            if found is not None and not left:
+                result = {"verdict": "correct", "feedback": plan.ALL_FIXED, "next_prompt": ""}
+            elif len(left) != counted:  # the coach's words would name another number
+                result = {**result, "feedback": plan.still_to_fix(len(left)), "next_prompt": ""}
         if ex["habit"] == "spelling" and result["verdict"] != "correct":
-            left = plan.remaining_targets(text, targets)
             if plan.gives_away(result["feedback"] + result["next_prompt"],
                                [t["fix"] for t in left]):
                 result = {**result, "feedback": plan.still_to_fix(len(left)), "next_prompt": ""}
-        new = coach.on_attempt(state, result["verdict"])
+        tries = self.store.all("SELECT verdict, hint_level FROM attempts WHERE exercise_id = ? "
+                               "ORDER BY n DESC", (ex_id,))
+        missed = sum(1 for _ in takewhile(lambda a: a["verdict"] == "try_again" and
+                                          a["hint_level"] == ex["hint_level"], tries))
+        new = coach.on_attempt(state, result["verdict"], missed)
         with self.store.tx() as db:
             cur = db.execute("SELECT attempts, status FROM exercises WHERE id = ?",
                              (ex_id,)).fetchone()
@@ -468,12 +490,22 @@ class Flow:
                         json.dumps({"feedback": result["feedback"],
                                     "next_prompt": result["next_prompt"]}, ensure_ascii=False),
                         ex["hint_level"], iso(self.clock())))
-            db.execute("UPDATE exercises SET attempts = ?, status = ? WHERE id = ?",
-                       (new.attempts, new.status, ex_id))
+            db.execute("UPDATE exercises SET attempts = ?, status = ?, targets = ?, "
+                       "hint_level = MAX(hint_level, ?) WHERE id = ?",
+                       (new.attempts, new.status, json.dumps(stored, ensure_ascii=False),
+                        new.hint_level, ex_id))
             if result["verdict"] != "try_again" and ex["span_start"] is not None:
                 self._write_back(db, ex, passage, text)
         self._maybe_finish_coaching(ex["essay_id"])
         return self.exercise_view(ex_id)
+
+    async def _rescan(self, ex: dict, text: str) -> list[scan.Error] | None:
+        """The exercise's kind of slip in the child's new words; None when the scan failed."""
+        try:
+            found = await asyncio.wait_for(self._scan(ex["essay_id"], text), RESCAN_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            return None
+        return None if found is None else [e for e in found if e.habit == ex["habit"]]
 
     async def _check(self, user: str) -> dict:
         for last in (False, True):

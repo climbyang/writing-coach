@@ -51,6 +51,13 @@ def test_offer_skip_after_4_failed_attempts():
     assert on_attempt(s, "correct").status == "done"
 
 
+def test_hint_comes_by_itself_only_after_misses():
+    assert on_attempt(st(hint=1), "try_again", missed=1).hint_level == 2
+    assert on_attempt(st(hint=1), "try_again").hint_level == 1
+    assert on_attempt(st(hint=1), "partly_correct", missed=5).hint_level == 1
+    assert on_attempt(st(hint=3), "try_again", missed=5).hint_level == 3
+
+
 def test_finished_exercise_rejects_changes():
     for fn in (lambda s: on_attempt(s, "correct"), on_hint, on_skip):
         with pytest.raises(ValueError):

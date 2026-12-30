@@ -9,7 +9,8 @@ from dataclasses import dataclass, field
 
 from wcoach.assess import Priority
 from wcoach.habits import HABITS, habit_for_skill
-from wcoach.passages import Span, best_window, overlap, sentences, whole_sentences
+from wcoach.passages import (Span, best_window, follow, overlap, sentences,
+                              whole_sentences)
 from wcoach.scan import Error, locate
 
 MAX_RULE = 2
@@ -70,6 +71,16 @@ def plan(text: str, priorities: list[Priority], errors: list[Error] | None,
     return out
 
 
+def _fixed_in_place(text: str, t: dict, span: Span) -> bool:
+    """The old words still match because the correction only added to them ("Tom" -> "Tom.")."""
+    seen: set[Span] = set()
+    while t["quote"] in t["fix"] and (s := locate(text, t["fix"], seen)):
+        if s[0] <= span[0] and span[1] <= s[1]:
+            return True
+        seen.add(s)
+    return False
+
+
 def remaining_targets(passage: str, targets: list[dict]) -> list[dict]:
     taken: set[Span] = set()
     out = []
@@ -77,8 +88,51 @@ def remaining_targets(passage: str, targets: list[dict]) -> list[dict]:
         span = locate(passage, t["quote"], taken)
         if span:
             taken.add(span)
-            out.append({**t, "span": span})
+            if not _fixed_in_place(passage, t, span):
+                out.append({**t, "span": span})
     return out
+
+
+def reworded(text: str, targets: list[dict]) -> list[dict]:
+    """The slips whose words are gone from text without the expected correction: the child
+    wrote something else there, which may or may not be right."""
+    taken: set[Span] = set()
+    fixes: set[Span] = set()
+    out = []
+    for t in targets:
+        if span := locate(text, t["quote"], taken):
+            taken.add(span)
+        elif t["fix"] and (span := locate(text, t["fix"], fixes)):
+            fixes.add(span)
+        else:
+            out.append(t)
+    return out
+
+
+def renew_targets(stored: list[dict], passage: str, text: str,
+                  found: list[Error] | None) -> list[dict]:
+    """The exercise's slips after passage became text and some are still wrong. found is a new
+    scan of text, None if it failed. Reworded slips give way to what the scan found or, when
+    that leaves nothing to look for, to the new words in the same place."""
+    lost = reworded(text, remaining_targets(passage, stored))
+    known = [t["span"] for t in remaining_targets(text, stored)]
+    fresh = [{"quote": e.quote, "fix": e.fix} for e in found or []
+             if not any(overlap((e.start, e.end), k) for k in known)]
+    if found is None or not (known or fresh):
+        for t in lost:
+            s, e = follow(t["span"], (0, len(passage)), passage, text, text)
+            if all(x["quote"] != text[s:e] for x in fresh):
+                fresh.append({"quote": text[s:e], "fix": t["fix"]})
+    if not fresh:
+        return stored
+    gone = [t["quote"] for t in lost]
+    keep = []
+    for t in stored:
+        if t["quote"] in gone:
+            gone.remove(t["quote"])
+        else:
+            keep.append(t)
+    return keep + fresh
 
 
 def gives_away(reply: str, fixes: list[str]) -> bool:
@@ -86,6 +140,9 @@ def gives_away(reply: str, fixes: list[str]) -> bool:
     squashed = "".join(c for c in reply.lower() if c.isalpha())
     return any((w := "".join(c for c in f.lower() if c.isalpha())) and w in squashed
                for f in fixes)
+
+
+ALL_FIXED = "You found and fixed every place in this part. Great checking! ✅"
 
 
 def still_to_fix(n: int) -> str:

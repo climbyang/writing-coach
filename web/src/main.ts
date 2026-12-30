@@ -307,10 +307,11 @@ async function writeView(id: number): Promise<void> {
       route();
     } else if (r.status === 409) {
       writeView(id);  // another copy is newer: reopening shows both versions to choose from
-    } else if (r.data?.error === "lost_text") {
+    } else if (r.data?.error === "lost_text" || r.data?.error === "blank") {
       finishing = false;
       editor.lock(false);
-      editor.showLost();
+      if (r.data.error === "blank") blankNote.hidden = false;
+      else editor.showLost();
     } else {
       finishing = false;
       editor.lock(auto);
@@ -330,6 +331,8 @@ async function writeView(id: number): Promise<void> {
 
   const checklist = (v.checklist ?? []) as any[];
   const submitBtn = h("button", { class: "btn", onclick: async () => {
+    blankNote.hidden = !!editor.textarea.value.trim() || editor.askIfLost();
+    if (!editor.textarea.value.trim()) return;
     if (checklist.length) {
       if (confirmBox.hidden) {
         submitBtn.disabled = true;
@@ -354,11 +357,13 @@ async function writeView(id: number): Promise<void> {
     confirmBox.hidden = false;
   } }, checklist.length ? "I've finished — check it" : "Hand in") as HTMLButtonElement;
   const confirmBox = h("div", { class: "confirm", hidden: true });
+  const blankNote = h("p", { class: "status", hidden: true },
+    "There's nothing in the box yet. Write something first, then hand it in. ✏️");
   const checkNote = h("p", { class: "status", hidden: true },
     "Couldn't save just now. Your writing is safe on this iPad. Check the Wi-Fi, then press the button again.");
 
   const questions = (v.plan?.questions ?? []) as string[];
-  const writingPart = h("div", {}, confirmBox, editor.el, checkNote, h("div", { class: "row end" }, submitBtn));
+  const writingPart = h("div", {}, confirmBox, editor.el, blankNote, checkNote, h("div", { class: "row end" }, submitBtn));
   const planBox = h("div", {});
   const showPlan = (answers: string[]) => planBox.replaceChildren(h("details", { class: "task" },
     h("summary", {}, "My plan"),

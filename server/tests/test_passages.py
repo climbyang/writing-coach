@@ -2,7 +2,8 @@ import pytest
 
 from wcoach.assess import Priority
 from wcoach.passages import best_window, follow, sentences, whole_sentences, word_changes
-from wcoach.plan import gives_away, plan, rule_view, still_to_fix
+from wcoach.plan import (gives_away, plan, remaining_targets, renew_targets, rule_view,
+                          still_to_fix)
 from wcoach.scan import Error, ScanInvalid, agree, has_speech, locate, still_there, validate_scan
 
 TEXT = ('"Stop!" Shouted Leo. He run to the gate, it was shut.\n\n'
@@ -147,3 +148,40 @@ def test_spelled_out_answers_are_caught():
     assert gives_away("It is muscle!", ["average", "muscle"])
     assert not gives_away("Say the word in parts.", ["muscle", ""])
     assert "2 places still need" in still_to_fix(2)
+
+
+def slip(quote: str, fix: str) -> dict:
+    return {"quote": quote, "fix": fix}
+
+
+def renewed(before: str, after: str, stored: list[dict], found: list[tuple] | None) -> list[str]:
+    errors = None if found is None else [
+        Error("spelling", q, f, after.index(q), after.index(q) + len(q)) for q, f in found]
+    out = renew_targets(stored, before, after, errors)
+    return [t["quote"] for t in remaining_targets(after, out)]
+
+
+def test_slips_are_found_again_after_the_child_rewords():
+    the = [slip("teh", "the"), slip("teh", "the")]
+    before, after = "I saw teh cat and teh dog.", "I saw the cat and thhe dog."
+    assert renewed(before, after, the, [("thhe", "the")]) == ["thhe"]
+    assert renewed(before, after, the, None) == [after]          # scan failed: same place
+    # a new slip made while fixing the old one
+    assert renewed("I saw teh cat.", "I saw the cat yestarday.", the[:1],
+                   [("yestarday", "yesterday")]) == ["yestarday"]
+    # one slip reworded well, the other untouched
+    two = [slip("freind", "friend"), slip("kat", "cat")]
+    assert renewed("My freind saw a kat.", "My buddy saw a kat.", two, [("kat", "cat")]) == ["kat"]
+    # nothing found although a slip was reworded: keep watching that place
+    assert renewed("A freind came.", "A fraynd came.", two[:1], []) == ["A fraynd came."]
+    assert renewed("A freind came.", "A friend came.", two[:1], []) == []
+    # two slips in one sentence and no scan: the sentence is listed once
+    assert renewed("My freind saw a kat.", "My frend saw a catt.", two, None) == [
+        "My frend saw a catt."]
+
+
+def test_mark_added_after_the_words_counts_as_fixed():
+    t = [slip("said Tom", "said Tom.")]
+    assert len(remaining_targets('"Hi," said Tom', t)) == 1
+    assert remaining_targets('"Hi," said Tom.', t) == []
+    assert len(remaining_targets('"Hi," said Tom. "Bye," said Tom', t * 2)) == 1

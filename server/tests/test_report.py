@@ -1,4 +1,6 @@
-from wcoach.report import EssaySummary, ExerciseSummary, bursts, daily
+import pytest
+
+from wcoach.report import EssaySummary, ExerciseSummary, bursts, daily, failure_zh
 
 ESSAY = {"id": 1, "title": "Pets at School", "genre": "persuasive", "timer_min": 42,
          "started_at": "2027-02-10T00:00:00+00:00", "submitted_at": "2027-02-10T00:31:00+00:00",
@@ -36,6 +38,27 @@ def test_daily_report_contains_scores_and_before_after():
     assert "Audience 2→4/6" in text and "Spelling –→–/6" in text
     assert "原句“they is loyal” → 最后写成“they are loyal” ✅" in text
     assert "非官方成绩" in text
+
+
+def test_pasting_while_revising_is_reported():
+    row = {"phase": "revision", "minute": 1, "words": 0, "paste_attempts": 2, "paste_chars": 9}
+    assert "尝试粘贴 1 次，修改时 2 次" in daily("d", [summary(minutes=[*summary().minutes, row])], "")
+
+
+@pytest.mark.parametrize("reason, says", [
+    ("daily cap reached", "明天"), ("no API key configured", "密钥"), ("HTTP 401", "密钥"),
+    ("HTTP 402", "充值"), ("HTTP 503", "几分钟"), ("request failed: ReadTimeout", "几分钟"),
+    ("reply hit the token limit (32000)", "再点一次"), ("no usable priority", "/essay today"),
+    ("KeyError", "日志"),
+])
+def test_failures_are_explained_in_chinese(reason, says):
+    assert says in failure_zh(reason) and reason in failure_zh(reason)
+
+
+def test_blank_piece_in_the_report():
+    e = {**ESSAY, "status": "blank", "draft_text": ""}
+    text = daily("d", [summary(essay=e, draft=None, revision=None, exercises=[])], "")
+    assert "没有动笔" in text
 
 
 def test_burst_flag_only_hint():
