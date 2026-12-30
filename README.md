@@ -43,7 +43,7 @@ Most writing-feedback products are built for schools or for millions of users. T
 ### Practice that feels like the test
 
 - **Fixed timer.** The default is 42 minutes, as in NAPLAN Year 5. 30 and 15 minute presets are included. The deadline is kept by the server: when time runs out, the last saved copy is handed in.
-- **No paste, no autocorrect, no spellcheck** in the writing box.
+- **No pasting from elsewhere, no autocorrect, no spellcheck** in the writing box. Words cut or copied from the box can go back in, and if most of the writing disappears the app offers it back.
 - **Fewer mistakes, not more red ink.** Mechanical errors are sorted into eleven fixed habits (spelling, sentence boundaries, verb agreement and so on), so they can be followed from piece to piece:
   - a habit seen in two of the last three pieces goes on the child's checklist, at most three at a time;
   - the child sees the goals before writing, and checks against them before handing in;
